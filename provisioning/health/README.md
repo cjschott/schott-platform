@@ -1,12 +1,17 @@
 # Health runtime — operator runbook (ENG-0006-H18)
 
 This directory holds the Health runtime as it is installed on the production
-host, plus the ceremony that installs it. **Nothing here has been run against
-production.** Everything below is the procedure for doing that.
+host, plus the ceremony that installs it.
+
+**Installed and accepted on `schai` on 2026-11-29** with runtime `5131dfc` and
+installer `c79da5b`
+([acceptance report](../../docs/development/reports/eng-0006/2026-11-29-eng-0006-h18-production-acceptance.md)).
+Approval publication and envelope ingestion have **not** yet been run in
+production. Everything below is the procedure.
 
 | File | Installed as | Runs as |
 |---|---|---|
-| `install-health-runtime.sh` | not installed; copied to `/root/kyri-health-install/` and checked against its reviewed digest | root, once per ceremony |
+| `install-health-runtime.sh` | not installed; copied to `/root/kyri-health-install/<commit>/` and checked against its reviewed digest | root, once per ceremony |
 | `kyri-health-approve.py` | `/usr/libexec/kyri-health-approve` `root:root 0555` | root, through the operator's own password `sudo` |
 | `kyri-health-ingest.py` | `/usr/libexec/kyri-health-ingest` `root:root 0555` | `kyri-health` (`sudo -u kyri-health`) |
 | `kyri-health-verify.py` | `/usr/libexec/kyri-health-verify` `root:root 0555` | `kyri-health`, from the timer or by hand |
@@ -54,7 +59,11 @@ It writes **no sudoers rule**. Approval uses the operator's general password
    `sudo apt-get install python3-yaml`.
 4. Take from the H18 review record, which is kept off this host:
    `REVIEWED`, the installer commit (40 hex), and `EXPECTED`, the SHA-256 of
-   `provisioning/health/install-health-runtime.sh` at that commit.
+   `provisioning/health/install-health-runtime.sh` at that commit. The current
+   review record is the
+   [ancestry correction report](../../docs/development/reports/eng-0006/2026-11-21-eng-0006-h18-ancestry-correction.md)
+   (installer `c79da5b`). **Do not use `a1df520`**: it fails its own
+   post-install verification on a real host.
 
 ## Installation
 
@@ -62,15 +71,20 @@ It writes **no sudoers rule**. Approval uses the operator's general password
 REVIEWED=<installer commit from the review record>
 EXPECTED=<installer sha256 from the review record>
 
-sudo install -d -o root -g root -m 0700 /root/kyri-health-install
-git -C /opt/schott-platform cat-file blob "${REVIEWED}:provisioning/health/install-health-runtime.sh" \
-  | sudo tee /root/kyri-health-install/install-health-runtime.sh >/dev/null
-sudo sha256sum /root/kyri-health-install/install-health-runtime.sh   # must print ${EXPECTED}; otherwise stop
+INSTALLER="/root/kyri-health-install/${REVIEWED}/install-health-runtime.sh"
 
-sudo bash /root/kyri-health-install/install-health-runtime.sh --verify             # READY
-sudo bash /root/kyri-health-install/install-health-runtime.sh --install            # DONE
-sudo bash /root/kyri-health-install/install-health-runtime.sh --verify-installed   # VERIFIED
+sudo install -d -o root -g root -m 0700 "/root/kyri-health-install/${REVIEWED}"
+git -C /opt/schott-platform cat-file blob "${REVIEWED}:provisioning/health/install-health-runtime.sh" \
+  | sudo tee "${INSTALLER}" >/dev/null
+sudo sha256sum "${INSTALLER}"   # must print ${EXPECTED}; otherwise stop
+
+sudo bash "${INSTALLER}" --verify             # READY
+sudo bash "${INSTALLER}" --install            # DONE
+sudo bash "${INSTALLER}" --verify-installed   # VERIFIED
 ```
+
+Each installer goes in its own directory, so a superseded copy is kept
+unchanged next to the one in use.
 
 `git` runs as you, the repository owner, and only the verified copy runs as
 root. `--install` is idempotent: it creates what is absent, accepts what is
@@ -80,10 +94,11 @@ not as ruled. It enables and starts `kyri-health-verify.timer`.
 ## Acceptance
 
 Every command is read-only except the explicit one-off verify run. Record the
-output in the next report.
+output in the next report. The permission checks print `ok` or `WRONG` and
+change nothing, so the block runs without an expected `Permission denied`.
 
 ```bash
-sudo bash /root/kyri-health-install/install-health-runtime.sh --verify-installed   # VERIFIED
+sudo bash "${INSTALLER}" --verify-installed   # VERIFIED
 
 getent passwd kyri-health          # ...:/nonexistent:/usr/sbin/nologin
 id kyri-health                     # groups=<gid>(kyri-health) and nothing else
@@ -94,8 +109,9 @@ namei -l /var/lib/kyri/health-approvals/.staging /var/lib/kyri/health/sequences 
          /usr/lib/kyri/health/tools/health/operator.py /usr/libexec/kyri-health-approve
 
 # kyri-health cannot create an approval; cschott cannot read the store
-sudo -u kyri-health touch /var/lib/kyri/health-approvals/probe     # Permission denied
-ls /var/lib/kyri/health                                            # Permission denied
+sudo -u kyri-health test -w /var/lib/kyri/health-approvals && echo WRONG || echo ok
+sudo -u kyri-health test -w /var/lib/kyri/health-approvals/.staging && echo WRONG || echo ok
+test -r /var/lib/kyri/health && echo WRONG || echo ok
 # nobody but root can change the installed runtime
 test -w /usr/lib/kyri/health/tools/health/ingest.py && echo WRONG || echo ok
 
@@ -147,7 +163,7 @@ A subject that `verify` reports as frozen has no recovery in this release
 ## Rollback
 
 ```bash
-sudo bash /root/kyri-health-install/install-health-runtime.sh --uninstall   # ROLLED BACK
+sudo bash "${INSTALLER}" --uninstall   # ROLLED BACK
 ```
 
 It removes the runtime: it stops and disables the timer, removes the units,

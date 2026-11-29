@@ -669,6 +669,13 @@ an execution that cannot occur would be vocabulary without a referent.
 
 **Architecture defined; no runtime exists.**
 
+> **Status, 2026-11-29 (ENG-0006).** The runtime is partly built on
+> `arch/eng-0006-health-runtime`, unmerged: the evaluators, the Health store,
+> envelope ingestion and `verify`. The production store, service identity and
+> verify timer are installed and accepted on `schai` (H18). There are still no
+> collectors, no state derivation and no Fabric influence. See the
+> [engineering ledger](history/v1.0-engineering-ledger.md).
+
 [ADR-0013](decisions/ADR-0013-capability-health-plane.md) specifies the
 Capability Health Plane: six schemas, six ontology entity types, six
 relationships, and the observation, envelope, degradation, audit, and
