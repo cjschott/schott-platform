@@ -154,11 +154,14 @@ MODEL_BEFORE="$(find platform-model -type f -exec sha256sum {} + 2>/dev/null \
 #
 # ENG-0006-H18 added two, both run in both modes: the Health operator
 # commands suite and the Health runtime installation suite (fixture-only).
+#
+# ENG-0006-H8/H9 added one, run in both modes: the Health observation
+# ingestion suite (fixture-only).
 if (( QUICK == 1 )); then
-  TOTAL_STEPS=153
+  TOTAL_STEPS=154
   printf '── Validation (quick mode) — %s\n' "${STARTED_AT}"
 else
-  TOTAL_STEPS=178
+  TOTAL_STEPS=179
   printf '── Validation (full) — %s\n' "${STARTED_AT}"
 fi
 
@@ -1127,6 +1130,10 @@ run "Shared canonical JSON" bash tests/test-common-canonical-json.sh
 # processes for the lock tests and still runs in about a second, so it runs in
 # quick mode too.
 run "Health envelope ingestion" bash tests/test-health-ingest.sh
+# ENG-0006-H8/H9. Observation ingestion and collector identity against
+# disposable fixture stores; no production path, no network, about a second,
+# so it runs in quick mode too.
+run "Health observation ingestion" bash tests/test-health-observations.sh
 # ENG-0006-H18. The operator commands and the three installed helpers, driven
 # against fixture approval directories, stores and a fixture "installed"
 # library; the approval prompt runs on a real pseudo-terminal. No production

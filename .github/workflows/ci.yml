@@ -350,6 +350,9 @@ jobs:
       - name: Health envelope ingestion tests
         run: bash tests/test-health-ingest.sh
 
+      - name: Health observation ingestion tests
+        run: bash tests/test-health-observations.sh
+
       - name: Health operator commands and helpers tests
         run: bash tests/test-health-operator.sh
 

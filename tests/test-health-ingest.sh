@@ -1278,8 +1278,26 @@ for path in sorted((root / "tools/health").rglob("*.py")):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                 and node.func.attr in ("write_record", "write_atomic"):
             writers.append(path.relative_to(root).as_posix())
-check(sorted(set(writers)) == ["tools/health/ingest.py", "tools/health/store.py"],
-      f"only ingest.py writes records, through the store: {sorted(set(writers))}")
+# ENG-0006-H8/H9. `observations.py` is the second writer, and the L-10
+# property is kept by checking WHAT it writes: every one of its calls names
+# the observation kind, so it is not an envelope writer.
+check(sorted(set(writers)) == ["tools/health/ingest.py", "tools/health/observations.py",
+                               "tools/health/store.py"],
+      f"only ingest.py and observations.py write records, through the store: "
+      f"{sorted(set(writers))}")
+observation_writes = [
+    node for node in ast.walk(ast.parse(
+        (root / "tools/health/observations.py").read_text(encoding="utf-8")))
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    and node.func.attr in ("write_record", "write_atomic")]
+from tools.health import observations as _observations  # noqa: E402
+check(observation_writes
+      and all(node.func.attr == "write_record" and node.args
+              and isinstance(node.args[0], ast.Name) and node.args[0].id == "OBSERVATION"
+              for node in observation_writes)
+      and _observations.OBSERVATION == "capability-health-observation",
+      "observations.py writes only the observation kind, so ingest.py remains the "
+      "only envelope writer")
 
 print("--- the result vocabulary ---")
 check(OBSERVED_REASONS - {None} <= I.REFUSALS,
