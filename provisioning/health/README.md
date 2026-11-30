@@ -126,6 +126,10 @@ systemd-analyze security kyri-health-verify.service      # informational
 
 ## Approving and ingesting an envelope
 
+For the first real envelope on `schai`, follow
+[first-envelope-runbook.md](first-envelope-runbook.md). It adds subject
+discovery, the envelope fields and the populated-store acceptance checks.
+
 ```bash
 # 1. Draft (unprivileged; the output is not the review)
 python3 /opt/schott-platform/provisioning/health/draft-health-approval.py \
