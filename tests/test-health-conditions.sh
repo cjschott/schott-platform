@@ -133,8 +133,14 @@ _counter = [0]
 
 def obs(*, dimension="latency", value="1500", age=10, status="collected",
         unit=None, subject_id="CINST-000007", observation_id=None,
-        subject_type="capability-instance"):
-    """A parsed CHOBS record. `age` is seconds BEFORE the evaluation instant."""
+        subject_type="capability-instance", raw=False):
+    """A parsed CHOBS record. `age` is seconds BEFORE the evaluation instant.
+
+    `raw=True` builds the record WITHOUT H1's validation. Since Q-H3-3 the
+    record model refuses a non-canonical or out-of-domain measured value, so
+    the evaluator's own refusal of one is defence in depth that only an
+    unvalidated record can reach; `raw` exists to keep that refusal tested.
+    """
     _counter[0] += 1
     payload = {
         "observation_id": observation_id or f"CHOBS-{_counter[0]:06d}",
@@ -151,6 +157,8 @@ def obs(*, dimension="latency", value="1500", age=10, status="collected",
     }
     if status != "collected":
         payload["measured_value"] = None
+    if raw:
+        return H.HealthRecord("capability-health-observation", payload)
     return H.parse("capability-health-observation", payload)
 
 
@@ -237,8 +245,11 @@ result = run(dimension="cpu-utilization", operator="eq", value="0.1",
 check(result.outcome == "satisfied", "eq 0.1 against 0.1 is satisfied")
 
 # Trailing zeros are the same NUMBER, so eq is numeric and not string equality.
-for threshold, measured in (("1", "1.0"), ("1.0", "1"), ("1.00", "1.000"),
-                            ("2000", "2.0e3"), ("0", "-0")):
+# Q-H3-3: a measured value now has one canonical spelling, so every other
+# spelling of the same number is on the threshold side, which the evaluator
+# still reads leniently. Each spelling the H3 suite equated is still equated.
+for threshold, measured in (("1.0", "1"), ("1.00", "1"), ("1.000", "1"),
+                            ("2.0e3", "2000"), ("-0", "0")):
     result = run(operator="eq", value=threshold, observations=[obs(value=measured)])
     check(result.outcome == "satisfied",
           f"eq treats {threshold!r} and {measured!r} as the same exact decimal")
@@ -265,13 +276,24 @@ for bad in ("banana", "", "  ", "1,500", "0x10", "1500ms", "--1", "1.2.3",
 for bad in (1500, 1500.0, True, False, None, [], {}, Decimal("1500")):
     refuses(f"a threshold of type {type(bad).__name__} is refused", value=bad,
             observations=[obs()])
+# Q-H3-3: H1 now refuses each of these at parse time, so no valid record can
+# carry one. The evaluator's own refusal is kept, and is reached here through
+# an unvalidated record.
+for bad in ("banana", "NaN", "Infinity", "1,500", "", 1500, 1500.0, True,
+            [1], {"a": 1}):
+    try:
+        obs(value=bad)
+        check(False, f"H1 refuses a measured value {bad!r}")
+    except E.HealthRecordError as error:
+        check(error.code in (E.FIELD_TYPE_INVALID, E.DECIMAL_NOT_CANONICAL),
+              f"H1 refuses a measured value {bad!r} by name")
 for bad in ("banana", "NaN", "Infinity", "1,500", ""):
     refuses(f"a measured value {bad!r} is refused",
-            observations=[obs(value=bad)],
+            observations=[obs(value=bad, raw=True)],
             forbidden_value=bad if bad.strip() else None)
 for bad in (1500, 1500.0, True, [1], {"a": 1}):
     refuses(f"a measured value of type {type(bad).__name__} is refused",
-            observations=[obs(value=bad)])
+            observations=[obs(value=bad, raw=True)])
 
 # --- unsupported operators ---------------------------------------------------
 print("--- unsupported operators are refused ---")

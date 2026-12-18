@@ -72,6 +72,29 @@ optional_fields:
   - sample_window_seconds
   - notes
 
+# ENG-0006 Q-H3-3. A collected measurement is a decimal STRING in the one
+# canonical spelling the envelope's `condition_value_grammar` declares, so a
+# measurement and the threshold it is compared with share one representation
+# and one spelling. Its type is fixed by the unit the record already carries:
+# nothing is coerced, and a native number, a boolean, `NaN`, `Infinity`, an
+# exponent, a sign on zero or a trailing zero is refused. Compared as an exact
+# decimal. Null when collection_status is not `collected`, as before.
+measured_value_representation: decimal-string
+measured_value_grammar: '^(0|-?[1-9][0-9]*(\.[0-9]*[1-9])?|-?0\.[0-9]*[1-9])$'
+# The domain is declared PER UNIT, not as one rule for every unit: a future
+# unit declares its own, and a unit without an entry has no domain and is
+# refused. `zero-or-one` is exactly '0' or '1'; `non-negative-integer` has no
+# fractional part and is not negative; `non-negative` is not negative;
+# `zero-to-one-hundred` is from 0 through 100 inclusive.
+measured_value_domains: [zero-or-one, non-negative-integer, non-negative, zero-to-one-hundred]
+measured_value_domain_by_unit:
+  boolean: zero-or-one
+  count: non-negative-integer
+  items: non-negative-integer
+  seconds: non-negative
+  milliseconds: non-negative
+  percent: zero-to-one-hundred
+
 # An unregistered collector_id is refused. The registry is the existing closed
 # one, so no parallel identity system is introduced.
 collector_identity: closed-registry

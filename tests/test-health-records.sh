@@ -420,6 +420,8 @@ for family in FAMILIES:
                 payload["measured_value"] = None
             if field == "dimension" and family == "capability-health-observation":
                 payload["unit"] = DIMENSION_UNITS[member]
+                # Q-H3-3: "1" is inside every unit's declared domain.
+                payload["measured_value"] = "1"
             if field == "state" and member == "insufficient-policy":
                 payload["review_required"] = True
             # ENG-0006-H2A/H2B: `unmonitored` means no envelope was declared,
@@ -1105,9 +1107,9 @@ for value, expected in CANONICAL_SAMPLES.items():
 payload = copy.deepcopy(VALID[ENV_KIND])
 payload["dimensions"]["latency"]["exit_condition"]["value"] = "1500.0"
 refuses(ENV_KIND, payload, "a non-canonical EXIT threshold is refused")
-# Scope: envelopes only. A transition record quotes a condition and an
-# observation records a measurement; neither is approved, so neither is held
-# to the approval grammar, and the H1C acceptance still holds for them.
+# Scope: envelopes, and since Q-H3-3 observations (asserted below). A
+# transition record quotes a condition, is not approved, and is not held to the
+# approval grammar, so the H1C acceptance still holds for it.
 for spelling in ("+1", "1e3", ".5", "5.", "-0"):
     payload = copy.deepcopy(VALID["capability-degradation-event"])
     payload["entry_condition"]["value"] = spelling
@@ -1402,6 +1404,103 @@ for bad in (None, [], "not-a-mapping", 7):
         failures += 1
     except E.HealthRecordError:
         print(f"PASS: a non-mapping payload ({type(bad).__name__}) is refused")
+
+print("--- ENG-0006 Q-H3-3: a measured value's representation and domain ---")
+# Oracle: the committed CHOBS schema. Its grammar must be the envelope's, its
+# domain map must cover every declared unit, and the module must mirror both.
+OBS_KIND = "capability-health-observation"
+OBS_SCHEMA = SCHEMA[OBS_KIND]
+check(OBS_SCHEMA["measured_value_representation"] == "decimal-string",
+      "the CHOBS schema declares a decimal-string measured value")
+check(OBS_SCHEMA["measured_value_grammar"] == SCHEMA[ENV_KIND]["condition_value_grammar"],
+      "the measured-value grammar IS the envelope's threshold grammar")
+DOMAIN_BY_UNIT = OBS_SCHEMA["measured_value_domain_by_unit"]
+check(set(DOMAIN_BY_UNIT) == set(DIMENSION_UNITS.values()),
+      "every declared unit has a declared domain, and no other unit does")
+check(set(DOMAIN_BY_UNIT.values()) <= set(OBS_SCHEMA["measured_value_domains"]),
+      "every unit names a declared domain")
+check(dict(H.MEASURED_VALUE_DOMAINS) == DOMAIN_BY_UNIT,
+      "the module's domain map is the schema's")
+check(DOMAIN_BY_UNIT["percent"] == "zero-to-one-hundred"
+      and DOMAIN_BY_UNIT["boolean"] == "zero-or-one"
+      and DOMAIN_BY_UNIT["count"] == DOMAIN_BY_UNIT["items"] == "non-negative-integer",
+      "percent is bounded 0-100, boolean is 0/1, count and items are whole")
+
+UNIT_DIMENSION = {}
+for dimension, unit in DIMENSION_UNITS.items():
+    UNIT_DIMENSION.setdefault(unit, dimension)
+
+
+def observation_with(unit, value):
+    payload = copy.deepcopy(VALID[OBS_KIND])
+    payload["dimension"] = UNIT_DIMENSION[unit]
+    payload["unit"] = unit
+    payload["measured_value"] = value
+    return payload
+
+
+# Written here from each domain's DECLARED MEANING, not from the module.
+from decimal import Decimal as _D
+IN_DOMAIN = {
+    "zero-or-one": lambda v: v in ("0", "1"),
+    "non-negative-integer": lambda v: "." not in v and _D(v) >= 0,
+    "non-negative": lambda v: _D(v) >= 0,
+    "zero-to-one-hundred": lambda v: 0 <= _D(v) <= 100,
+}
+check(set(IN_DOMAIN) == set(OBS_SCHEMA["measured_value_domains"]),
+      "this suite's oracle covers exactly the declared domains")
+CANONICAL_VALUES = ("0", "1", "2", "-1", "0.5", "-0.5", "42", "99.99", "100",
+                    "100.000001", "101", "1500", "0.000001", "1" + "0" * 400)
+for unit, domain in sorted(DOMAIN_BY_UNIT.items()):
+    for value in CANONICAL_VALUES:
+        label = value if len(value) < 20 else value[:8] + "..."
+        expected = IN_DOMAIN[domain](value)
+        try:
+            parse(OBS_KIND, observation_with(unit, value))
+            accepted = True
+        except E.HealthRecordError as error:
+            accepted = False
+            if not expected:
+                check(error.code == E.FIELD_TYPE_INVALID and error.field == "measured_value"
+                      and domain in str(error) and value not in str(error),
+                      f"{unit} {label!r} is refused as outside {domain}, unechoed")
+        check(accepted is expected, f"{unit}: {label!r} accepted={expected}")
+
+# Every non-canonical spelling, every non-string and every special is refused
+# in every unit, before any domain is consulted. Nothing is coerced.
+NON_CANONICAL = ("1.0", "0.0", "-0", "+1", "01", ".5", "5.", "1e0", "1E2",
+                 "100.00", " 1", "1 ", "1\n")
+NOT_DECIMAL = ("NaN", "nan", "sNaN", "Infinity", "-Infinity", "inf", "true",
+               "True", "banana", "", "1,5", "0x1")
+NOT_STRING = (True, False, 0, 1, 1.0, _D("1"), [], {}, ["1"])
+for unit in sorted(DOMAIN_BY_UNIT):
+    for value in NON_CANONICAL:
+        try:
+            parse(OBS_KIND, observation_with(unit, value))
+            check(False, f"{unit}: non-canonical {value!r} is refused")
+        except E.HealthRecordError as error:
+            check(error.code in (E.DECIMAL_NOT_CANONICAL, E.FIELD_TYPE_INVALID),
+                  f"{unit}: non-canonical {value!r} is refused")
+    for value in NOT_DECIMAL + NOT_STRING:
+        try:
+            parse(OBS_KIND, observation_with(unit, value))
+            check(False, f"{unit}: {value!r} is refused")
+        except E.HealthRecordError as error:
+            check(error.code == E.FIELD_TYPE_INVALID,
+                  f"{unit}: {type(value).__name__} {value!r} is refused, not coerced")
+# A unit with no declared domain is refused rather than defaulted. The parse
+# path cannot reach one (the unit must be its dimension's), so the rule is
+# asserted on the helper.
+try:
+    H._measured_value(OBS_KIND, "furlongs", "1")
+    check(False, "an undeclared unit has no default domain")
+except E.HealthRecordError as error:
+    check(error.code == E.FIELD_TYPE_INVALID, "an undeclared unit has no default domain")
+# A failed collection still carries no value, and is not domain-checked.
+payload = observation_with("percent", None)
+payload["collection_status"] = "failed"
+check(parse(OBS_KIND, payload).measured_value is None,
+      "a failed collection's null value is not domain-checked")
 
 print("--- ENG-0006 ruling 6: the evaluation trigger declaration ---")
 STATE_SCHEMA = SCHEMA["capability-health-state"]

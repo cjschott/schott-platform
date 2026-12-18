@@ -6,6 +6,11 @@
 
 > **Numbering note.** ADR-0005 and ADR-0006 remain unassigned and reserved.
 
+> **Amended 2026-12-18 at ENG-0006 (rulings on Q-H3-3 and Q-H5-1).** Two
+> additions, no replacement: a collected measurement's representation and
+> domain (§Numeric representation), and what a consumer may read from a
+> hysteresis result (§Consumers of the hysteresis result).
+
 > **This ADR defines a policy language, not a runtime.** Nothing here is
 > implemented: no evaluator, no envelope authoring tool, no derivation. It exists
 > because [ADR-0013](ADR-0013-capability-health-plane.md) requires health
@@ -76,6 +81,25 @@ and `exit_condition`, which is what that asymmetry is for.
 A **decimal string**, compared as an exact decimal. Not a binary float: `0.1` must
 not depend on representation, and a threshold that compares differently on two
 hosts is not deterministic. Integers are decimal strings with no fractional part.
+
+**A collected `measured_value` uses the same representation and the same
+canonical spelling as an envelope threshold** (Q-H3-3): a string matching the
+envelope's `condition_value_grammar`, so `1.0`, `1e0`, `+1`, `01` and `-0` are
+refused rather than read as `1` or `0`, and a native number, a boolean, `NaN` or
+`Infinity` is refused rather than coerced. Its type comes from the unit the
+record already carries, and **each unit declares its own domain**; there is no
+rule common to all units, and a unit without a declared domain is refused:
+
+| Unit | Domain |
+|---|---|
+| `boolean` | exactly `"0"` or `"1"` |
+| `count`, `items` | a non-negative integer |
+| `seconds`, `milliseconds` | non-negative |
+| `percent` | from 0 through 100 inclusive |
+
+The domain is compared as an exact decimal. A null `measured_value` on a
+collection that is not `collected` is unchanged. The declaration is the CHOBS
+schema's `measured_value_domain_by_unit`.
 
 ### Units, and dimension compatibility
 
@@ -210,6 +234,21 @@ incident, when its findings are least reliable.
 Exit from a degraded state uses the `exit_condition` under the same four rules.
 Entry and exit are separate thresholds because a single one used for both is what
 produces flapping.
+
+#### Consumers of the hysteresis result
+
+*Added 2026-12-18 (ruling on Q-H5-1).* A hysteresis result answers one question:
+**whether a transition is sufficiently established.** `unprovable` is never read
+as evidence that a dimension is clear, and never as evidence that it is unknown.
+
+Whether a dimension is clear, violating or unknown is the **condition
+evaluator's** answer. `not-satisfied` is a proven non-violation by a usable
+observation. `unknown` is an absence of usable evidence, with its reason.
+
+State derivation takes clear and unknown from the condition result. It consults
+hysteresis only for a dimension whose entry condition is `satisfied`.
+**Hysteresis never turns missing, stale or insufficient evidence into a clear
+result, and so never into `healthy`.**
 
 #### What a transition must record
 

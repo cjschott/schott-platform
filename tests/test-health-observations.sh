@@ -9,9 +9,9 @@ set -Eeuo pipefail
 # before allocation (O1-O6) must leave the store byte-for-byte unchanged and
 # consume no identifier; that is asserted for every refusal below, not sampled.
 #
-# NOT COVERED, deliberately: the representation of `measured_value`. Q-H3-3 is
-# unresolved, so this suite neither requires nor forbids any value shape beyond
-# what the record model already enforces.
+# The representation of `measured_value` (Q-H3-3) is the record model's rule;
+# this suite asserts only that ingestion refuses a violation of it at O3, and
+# tests/test-health-records.sh holds the rule itself to the schema.
 #
 # FIXTURES ONLY. Nothing here contacts a host or writes outside a temporary
 # directory, and the production Health root is only ever checked for absence.
@@ -209,8 +209,31 @@ for label, payload, code in (
         ("an undeclared dimension", variant(dimension="mood"), "dimension-not-declared"),
         ("a naive timestamp", variant(observed_at="2026-11-30T04:30:00"),
          "timestamp-not-offset-aware"),
-        ("an unknown field", variant(extra="x"), "unknown-field")):
+        ("an unknown field", variant(extra="x"), "unknown-field"),
+        # Q-H3-3: one canonical decimal spelling, inside the unit's domain.
+        ("a native integer value", variant(measured_value=0), "field-type-invalid"),
+        ("a boolean value", variant(measured_value=False), "field-type-invalid"),
+        ("a NaN value", variant(measured_value="NaN"), "field-type-invalid"),
+        ("an Infinity value", variant(measured_value="Infinity"), "field-type-invalid"),
+        ("a trailing-zero value", variant(measured_value="0.0"), "decimal-not-canonical"),
+        ("an exponent value", variant(measured_value="1e0"), "decimal-not-canonical"),
+        ("a negative count", variant(measured_value="-1"), "field-type-invalid"),
+        ("a fractional count", variant(measured_value="0.5"), "field-type-invalid"),
+        ("a percent above 100",
+         variant(dimension="cpu-utilization", unit="percent", measured_value="100.5"),
+         "field-type-invalid"),
+        ("a boolean of 2",
+         variant(dimension="availability", unit="boolean", measured_value="2"),
+         "field-type-invalid")):
     refused(label, payload, "observation-invalid", record_code=code, stage="O3")
+for label, payload in (
+        ("a percent of exactly 100",
+         variant(dimension="cpu-utilization", unit="percent", measured_value="100")),
+        ("a boolean of 1",
+         variant(dimension="availability", unit="boolean", measured_value="1"))):
+    check(O.ingest_observation(fresh_store(), payload,
+                               registered_collectors=REGISTERED).status == "accepted",
+          f"{label} is admitted")
 
 # O4: membership is exact.
 for label, collector in (("an unregistered collector", "someone-else"),

@@ -87,6 +87,19 @@ DIMENSION_UNITS: Mapping[str, str] = {
 
 DIMENSIONS = tuple(DIMENSION_UNITS)
 
+# ENG-0006 Q-H3-3. The domain of a COLLECTED measurement, declared per unit and
+# mirroring the CHOBS schema's `measured_value_domain_by_unit`. There is no
+# universal rule: each unit states its own, and a unit with no entry here has
+# no declared domain and is refused rather than given a default.
+MEASURED_VALUE_DOMAINS: Mapping[str, str] = {
+    "boolean": "zero-or-one",
+    "count": "non-negative-integer",
+    "items": "non-negative-integer",
+    "seconds": "non-negative",
+    "milliseconds": "non-negative",
+    "percent": "zero-to-one-hundred",
+}
+
 # Which subjects each dimension may describe. A package is absent from every
 # one: it is not a running thing, so an availability or latency claim about one
 # would describe something that does not run.
@@ -270,8 +283,9 @@ def _decimal_text(kind: str, field: str, value: Any) -> str:
 # CHENV schema's `condition_value_grammar`. `2000`, `2000.0`, `+2000`, `02000`
 # and `2e3` are one value under `_decimal_text`, and an approval digest computed
 # over one spelling must not be satisfiable by another. Applied to envelope
-# thresholds only: a transition record quotes its envelope's condition, and an
-# observation's measured value is collected, not approved.
+# thresholds and, since Q-H3-3, to an observation's measured value, so a
+# measurement and the threshold it is compared with share one spelling. A
+# transition record quotes its envelope's condition and is not held to it.
 _CANONICAL_DECIMAL = re.compile(
     r"0|-?[1-9][0-9]*(?:\.[0-9]*[1-9])?|-?0\.[0-9]*[1-9]")
 
@@ -281,6 +295,32 @@ def _canonical_decimal(kind: str, field: str, value: Any) -> str:
     _decimal_text(kind, field, value)
     if not _CANONICAL_DECIMAL.fullmatch(value):
         raise E.refuse(E.DECIMAL_NOT_CANONICAL, kind=kind, field=field)
+    return value
+
+
+def _measured_value(kind: str, unit: str, value: Any) -> str:
+    """A collected measurement: canonical decimal text inside its unit's domain.
+
+    Q-H3-3. The type comes from the unit the record already carries, so nothing
+    is coerced: `True`, `1500`, `"1.0"` and `"NaN"` are refused, not converted.
+    The domain is compared as an exact decimal, never a float.
+    """
+    _canonical_decimal(kind, "measured_value", value)
+    domain = MEASURED_VALUE_DOMAINS.get(unit)
+    number = Decimal(value)
+    if domain == "zero-or-one":
+        inside = value in ("0", "1")
+    elif domain == "non-negative-integer":
+        inside = number >= 0 and "." not in value
+    elif domain == "non-negative":
+        inside = number >= 0
+    elif domain == "zero-to-one-hundred":
+        inside = 0 <= number <= 100
+    else:
+        inside = False
+    if not inside:
+        raise E.refuse(E.FIELD_TYPE_INVALID, kind=kind, field="measured_value",
+                       detail=domain or "undeclared-domain")
     return value
 
 
@@ -688,6 +728,7 @@ def _validate_observation(kind: str, p: Mapping[str, Any]) -> None:
         if measured is None:
             raise E.refuse(E.MEASURED_VALUE_INCONSISTENT, kind=kind,
                            field="measured_value", detail="collected")
+        _measured_value(kind, p["unit"], measured)
     elif measured is not None:
         raise E.refuse(E.MEASURED_VALUE_INCONSISTENT, kind=kind,
                        field="measured_value", detail=status)
