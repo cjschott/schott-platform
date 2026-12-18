@@ -9,6 +9,30 @@ installer `c79da5b`
 Approval publication and envelope ingestion have **not** yet been run in
 production. Everything below is the procedure.
 
+### Accepted release and development revisions
+
+| | Runtime | Installer | Status |
+|---|---|---|---|
+| H18 | `5131dfc` | `c79da5b` (sha256 `27f00b8d…cb7a`) | **production-accepted**, installed on `schai` |
+| this branch's HEAD | the commit in `install-health-runtime.sh`'s `COMMIT` | HEAD | **development re-pin, not production-approved** |
+
+During consolidated development (H8 through H17), every commit that changes a
+pinned runtime file is followed by a commit that re-pins the installer. That
+keeps the install suite's "the pin is current" check strict. A re-pin is
+repository state only. **Install only a commit that a review record names**;
+until the consolidated release is reviewed, that is still `c79da5b`.
+
+The ceremony repairs nothing, so a newer installer refuses the accepted
+runtime and leaves it untouched. An upgrade is a rollback with the installer
+that made the installation, then an install with the reviewed new one:
+
+1. `--uninstall` with the accepted installer. This removes only the runtime;
+   the account, store and approvals are kept.
+2. `--install` with the newly reviewed installer.
+
+The suite rehearses this sequence on a fixture. The release's own review
+record will give the exact steps.
+
 | File | Installed as | Runs as |
 |---|---|---|
 | `install-health-runtime.sh` | not installed; copied to `/root/kyri-health-install/<commit>/` and checked against its reviewed digest | root, once per ceremony |

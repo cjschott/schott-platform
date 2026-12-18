@@ -125,6 +125,15 @@ say(all(hashlib.sha256(blob(source)).hexdigest() == digest for source, _, _, dig
     f"all {len(rows)} pinned digests are the blobs at the pinned commit, recomputed here")
 say(all(blob(source) == (root / source).read_bytes() for source, _, _, _ in rows),
     "the pinned blobs are what HEAD carries, so the pin is current")
+# ENG-0006 ruling 5: development re-pins never rewrite the accepted release.
+# The H18 runtime and its reviewed installer stay in this history.
+for accepted, what in (("5131dfcff560295d5d2c83d411255c0310de9911", "runtime"),
+                       ("c79da5b", "installer")):
+    say(subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", accepted, "HEAD"],
+                       capture_output=True).returncode == 0,
+        f"the accepted H18 {what} {accepted[:7]} is still an ancestor of HEAD")
+say("DEVELOPMENT REVISION" in text and "installer c79da5b" in text,
+    "the installer says it is a development revision and names the accepted release")
 
 library = sorted(source for source, target, _, _ in rows if target.startswith("/usr/lib/kyri/health/"))
 say(all(target == "/usr/lib/kyri/health/" + source and mode == "0444"
@@ -186,6 +195,17 @@ expect "bootstrap: the script is copied into root-only space" \
 expect "bootstrap: git reads the blob as the operator, not root" \
   '^  git -C /opt/schott-platform cat-file blob' "${output}"
 expect "bootstrap: the digest is checked before anything runs as root" 'must print' "${output}"
+# ENG-0006 ruling 5: each installer commit is copied to its own directory, and
+# the flat path the H18 acceptance found divergent is gone.
+expect "bootstrap: the installer goes to a per-commit directory" \
+  'install -d -o root -g root -m 0700 /root/kyri-health-install/\$\{REVIEWED\}$' "${output}"
+if grep -qF '/root/kyri-health-install/install-health-runtime.sh' <<<"${output}"; then
+  fail "bootstrap: the flat installer path is still printed"
+else
+  pass "bootstrap: the flat installer path is not printed"
+fi
+expect "bootstrap: a development re-pin is not production-approved" \
+  'development re-pin is not\.' "${output}"
 if grep -qE 'sudo (bash|sh|python3?) +/opt' <<<"${output}"; then
   fail "bootstrap: a repository path is executed as root"
 else
@@ -663,21 +683,32 @@ else
 fi
 cp -a "${P}" "${SCRATCH}/partial-template"
 
+# ENG-0006 ruling 5: HEAD's installer is a development re-pin, so the H18
+# recovery evidence below is replayed with the ACCEPTED corrected installer,
+# c79da5b, exactly as reviewed -- not with whatever HEAD carries.
+CORRECTED="${SCRATCH}/install-health-runtime.c79da5b.sh"
+git -C "${ROOT}" cat-file blob c79da5b24af842485cb02c285d894416c66435d5:provisioning/health/install-health-runtime.sh > "${CORRECTED}"
+if [[ "$(sha256sum "${CORRECTED}" | cut -d' ' -f1)" == "27f00b8d85ab40e8529d057a80c1a92b68a2b038163b91dad8fe58adcdfecb7a" ]]; then
+  pass "split: the corrected installer is the accepted c79da5b bytes"
+else
+  fail "split: the corrected installer blob is not the accepted bytes"
+fi
+
 # The corrected installer accepts that partial installation as it stands.
 before="$(snapshot "${P}")"
-output="$(split_ceremony "${CEREMONY}" "${P}" --verify)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --verify)" && rc=0 || rc=$?
 expect "split: the partial installation is READY to the corrected installer" '^READY$' "${output}"
 expect "split: and all runtime objects are recognised as present" '6/6 runtime objects present' "${output}"
-output="$(split_ceremony "${CEREMONY}" "${P}" --verify-installed)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --verify-installed)" && rc=0 || rc=$?
 expect "split: the partial installation is VERIFIED without reinstalling" '^VERIFIED$' "${output}"
-output="$(split_ceremony "${CEREMONY}" "${P}" --install)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --install)" && rc=0 || rc=$?
 expect "split: --install over the partial installation completes" '^DONE$' "${output}"
 if [[ "$(snapshot "${P}")" == "${before}" ]]; then
   pass "split: verifying and reinstalling over the partial installation change nothing"
 else
   fail "split: the partial installation changed"
 fi
-output="$(split_ceremony "${CEREMONY}" "${P}" --uninstall)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --uninstall)" && rc=0 || rc=$?
 expect "split: rollback of the partial installation" '^ROLLED BACK$' "${output}"
 if [[ -d "${P}/var/lib/kyri/health/sequences" && -d "${P}/var/lib/kyri/health-approvals/.staging" \
       && ! -e "${P}/usr/lib/kyri/health" ]] && grep -q '^kyri-health:x:996:986:' "${P}/etc/passwd"; then
@@ -685,9 +716,9 @@ if [[ -d "${P}/var/lib/kyri/health/sequences" && -d "${P}/var/lib/kyri/health-ap
 else
   fail "split: rollback did not keep identity and evidence"
 fi
-output="$(split_ceremony "${CEREMONY}" "${P}" --install)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --install)" && rc=0 || rc=$?
 expect "split: reinstall after rollback" '^DONE$' "${output}"
-output="$(split_ceremony "${CEREMONY}" "${P}" --verify-installed)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --verify-installed)" && rc=0 || rc=$?
 expect "split: and it verifies" '^VERIFIED$' "${output}"
 
 # The shipped installer's own rollback is unaffected (it checks only runtime
@@ -695,10 +726,37 @@ expect "split: and it verifies" '^VERIFIED$' "${output}"
 P="$(mktemp -d -p "${SCRATCH}")"; rmdir "${P}"; cp -a "${SCRATCH}/partial-template" "${P}"
 output="$(split_ceremony "${SHIPPED}" "${P}" --uninstall)" && rc=0 || rc=$?
 expect "split: a1df520 --uninstall rolls back its own partial installation" '^ROLLED BACK$' "${output}"
-output="$(split_ceremony "${CEREMONY}" "${P}" --install)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --install)" && rc=0 || rc=$?
 expect "split: and the corrected installer then installs" '^DONE$' "${output}"
-output="$(split_ceremony "${CEREMONY}" "${P}" --verify-installed)" && rc=0 || rc=$?
+output="$(split_ceremony "${CORRECTED}" "${P}" --verify-installed)" && rc=0 || rc=$?
 expect "split: and verifies" '^VERIFIED$' "${output}"
+
+# ENG-0006 ruling 5: the upgrade path from the accepted installation. The
+# ceremony repairs nothing, so a development installer whose runtime differs
+# refuses the accepted installation without touching it; the accepted
+# installer's rollback removes its own runtime, keeping identity and evidence,
+# and the newer installer then installs.
+if [[ "$(git -C "${ROOT}" rev-parse HEAD:tools/health/records.py)" != \
+      "$(git -C "${ROOT}" rev-parse 5131dfcff560295d5d2c83d411255c0310de9911:tools/health/records.py)" ]]; then
+  U="$(mktemp -d -p "${SCRATCH}")"; rmdir "${U}"; cp -a "${SCRATCH}/partial-template" "${U}"
+  split_ceremony "${CORRECTED}" "${U}" --install >/dev/null || true
+  before="$(snapshot "${U}")"
+  output="$(split_ceremony "${CEREMONY}" "${U}" --verify)" && rc=0 || rc=$?
+  if [[ "${rc}" == "1" ]] && grep -q 'records.py is not the reviewed bytes' <<<"${output}" \
+      && [[ "$(snapshot "${U}")" == "${before}" ]]; then
+    pass "upgrade: the development installer refuses the accepted runtime and changes nothing"
+  else
+    fail "upgrade: development --verify over the accepted runtime: rc=${rc}"
+  fi
+  output="$(split_ceremony "${CORRECTED}" "${U}" --uninstall)" && rc=0 || rc=$?
+  expect "upgrade: the accepted installer rolls its runtime back" '^ROLLED BACK$' "${output}"
+  output="$(split_ceremony "${CEREMONY}" "${U}" --install)" && rc=0 || rc=$?
+  expect "upgrade: the development installer then installs" '^DONE$' "${output}"
+  output="$(split_ceremony "${CEREMONY}" "${U}" --verify-installed)" && rc=0 || rc=$?
+  expect "upgrade: and it verifies, with the account and store kept" '^VERIFIED$' "${output}"
+else
+  pass "upgrade: HEAD carries the accepted runtime; no upgrade to check"
+fi
 
 # A fresh host, as the corrected installer would see it.
 H="$(split_fixture)"

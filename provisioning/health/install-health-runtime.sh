@@ -7,6 +7,13 @@ set -Eeuo pipefail
 # NOTHING HERE HAS BEEN EXECUTED AGAINST PRODUCTION. Every mutation refuses
 # until its preconditions hold, and nothing that already exists is repaired.
 #
+# DEVELOPMENT REVISION. A revision of this file is production-approved only
+# when a review record names its commit and digest. The accepted production
+# installation is runtime 5131dfc, installer c79da5b (H18, 2026-11-29). During
+# consolidated development each commit that changes a pinned runtime file is
+# followed by a re-pin like this one; a re-pin is repository state, not an
+# installation authorisation. Only the final consolidated release is reviewed.
+#
 # =============================================================================
 # HOW ROOT COMES TO TRUST WHAT IT INSTALLS
 # =============================================================================
@@ -79,7 +86,7 @@ BRANCH="arch/eng-0006-health-runtime"
 # The reviewed commit carrying the runtime. Pinned, never HEAD, and not an
 # argument: a ceremony whose source revision is caller-supplied pins nothing.
 # This script's own commit is necessarily later than the bytes it installs.
-COMMIT="5131dfcff560295d5d2c83d411255c0310de9911"
+COMMIT="92bc4b3a4eaa2870b20b9f112af1a5b49c334080"
 
 SERVICE_USER="kyri-health"
 SERVICE_HOME="/nonexistent"
@@ -111,7 +118,7 @@ MATRIX=(
 "tools/health/hysteresis.py|/usr/lib/kyri/health/tools/health/hysteresis.py|0444|e01fc80ac5cdac92ef230d7f3af77322a799ad8ca699c6aa7260ed2f6bc4454f"
 "tools/health/ingest.py|/usr/lib/kyri/health/tools/health/ingest.py|0444|e5596f00a6ff24fcafff8d1e70415e61ac2a8808c99228d59c062e62c5673d47"
 "tools/health/operator.py|/usr/lib/kyri/health/tools/health/operator.py|0444|f6af67c5c93aeb6f774d00b73d8c694fffe78164e3a388c46a3a7ccc6c7598ee"
-"tools/health/records.py|/usr/lib/kyri/health/tools/health/records.py|0444|d54a6b10ef724d85692e062a383de2187fd58219ec18e3f689d94cd1e377474c"
+"tools/health/records.py|/usr/lib/kyri/health/tools/health/records.py|0444|dfbe33d0ce1056ae41bad1997082611f85913f344434c85990a3f069ff2153d2"
 "tools/health/store.py|/usr/lib/kyri/health/tools/health/store.py|0444|cb6c27d2d3e4a149c716d218ffb1684f4c0ebef752222904b77d54b4a95d4a22"
 "provisioning/health/kyri-health-approve.py|/usr/libexec/kyri-health-approve|0555|3e13df9d6a8b48339268bb6a31505862b2baa85afd058c7491829ee60e8bb5c7"
 "provisioning/health/kyri-health-ingest.py|/usr/libexec/kyri-health-ingest|0555|beefcec648f12097a0ed1629f63b63858633d5879dd77b18227ab99dd54cf61b"
@@ -624,19 +631,24 @@ bootstrap_instructions() {
   cat <<EOF
 Run on the production host, from a login session that hosts no agent
 (check with: ps -u "\$(id -un)" -o pid,comm). Values in <> come from the
-H18 review record, which is kept off this host.
+review record of the release being installed, which is kept off this host.
 
   REVIEWED=<installer commit, 40 hex>
   EXPECTED=<sha256 of provisioning/health/install-health-runtime.sh at REVIEWED>
+  INSTALLER=/root/kyri-health-install/\${REVIEWED}/install-health-runtime.sh
 
-  sudo install -d -o root -g root -m 0700 /root/kyri-health-install
+  sudo install -d -o root -g root -m 0700 /root/kyri-health-install/\${REVIEWED}
   git -C ${REPOSITORY} cat-file blob "\${REVIEWED}:provisioning/health/install-health-runtime.sh" \\
-    | sudo tee /root/kyri-health-install/install-health-runtime.sh >/dev/null
-  sudo sha256sum /root/kyri-health-install/install-health-runtime.sh
+    | sudo tee "\${INSTALLER}" >/dev/null
+  sudo sha256sum "\${INSTALLER}"
       -> must print \${EXPECTED}; if it does not, stop.
-  sudo bash /root/kyri-health-install/install-health-runtime.sh --verify
-  sudo bash /root/kyri-health-install/install-health-runtime.sh --install
-  sudo bash /root/kyri-health-install/install-health-runtime.sh --verify-installed
+  sudo bash "\${INSTALLER}" --verify
+  sudo bash "\${INSTALLER}" --install
+  sudo bash "\${INSTALLER}" --verify-installed
+
+Each installer commit has its own directory, so a superseded copy is kept
+unchanged. Only a commit named by a review record is production-approved; a
+development re-pin is not.
 
 git runs as you, the repository owner; only the verified copy runs as root.
 The script then reads every payload from commit ${COMMIT:0:12} and refuses
