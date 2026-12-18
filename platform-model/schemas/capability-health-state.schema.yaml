@@ -100,8 +100,15 @@ stored_freshness_authoritative_for_eligibility: false
 freshness_recomputed_at_use: true
 
 # Explicitly invoked and append-only. Every evaluation writes a new record
-# carrying its own evaluated_at; there is no background daemon and no scheduler.
+# carrying its own evaluated_at. Amended 2026-12-18 (ADR-0013): an invocation
+# is an operator command, or a one-shot run of a restricted evaluator started
+# by an operator-authorised, root-installed systemd timer. Never a resident
+# process, never evidence-driven, never two writers at once, and never a grant
+# of remediation authority.
 evaluation_trigger: explicitly-invoked
+evaluation_invocations: [operator-command, operator-authorised-oneshot-timer]
+concurrent_evaluation_writers: forbidden
+evaluation_grants_remediation_authority: false
 background_writer: none
 
 # A state with no predecessor for its subject is an INITIAL state and produces

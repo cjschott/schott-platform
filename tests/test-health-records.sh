@@ -1403,6 +1403,18 @@ for bad in (None, [], "not-a-mapping", 7):
     except E.HealthRecordError:
         print(f"PASS: a non-mapping payload ({type(bad).__name__}) is refused")
 
+print("--- ENG-0006 ruling 6: the evaluation trigger declaration ---")
+STATE_SCHEMA = SCHEMA["capability-health-state"]
+check(STATE_SCHEMA["evaluation_trigger"] == "explicitly-invoked"
+      and STATE_SCHEMA["background_writer"] == "none",
+      "evaluation stays explicitly invoked, with no background writer")
+check(STATE_SCHEMA["evaluation_invocations"]
+      == ["operator-command", "operator-authorised-oneshot-timer"],
+      "the invocations are exactly an operator command and an authorised one-shot timer")
+check(STATE_SCHEMA["concurrent_evaluation_writers"] == "forbidden"
+      and STATE_SCHEMA["evaluation_grants_remediation_authority"] is False,
+      "evaluation writers never overlap and grant no remediation authority")
+
 print("--- H1 contains no evaluation, store, network or subprocess surface ---")
 import inspect
 source = inspect.getsource(H) + inspect.getsource(E)

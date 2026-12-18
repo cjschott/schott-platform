@@ -17,6 +17,13 @@
 > text it replaces rather than quietly overwriting it. The condition and
 > hysteresis grammar is a separate ADR.
 
+> **Amended 2026-12-18 at ENG-0006 (rulings 3 and 6 of the H8/H9 review).**
+> Collector identity is necessary but not sufficient, and the authoritative
+> collector set is not the submitter's to supply
+> (§Collector identity). The evaluation trigger admits an operator-authorised
+> one-shot timer; the replaced sentence is quoted where it stood
+> (§When a state is derived).
+
 > **This ADR defines architecture only. There is no runtime implementation in
 > this release** — no health engine, no collectors, no probes, no heartbeat
 > receiver, no evaluation loop, no rerouting, no drain, no quarantine, no
@@ -204,6 +211,18 @@ exactly the two fields the released `observation` schema already requires. An
 unregistered `collector_id` is **refused**. A self-chosen string is not an
 identity: it cannot be weighed against a contradicting one, and it lets a forged
 observation name any origin it likes.
+
+**Membership is necessary, not sufficient** (amended 2026-12-18). The
+authoritative collector set is held by the authorised production collection
+path. A submitter of an observation can neither supply nor extend it.
+
+A registered `collector_id` written in a payload is a claim, not an
+authentication. An observation's provenance is established by the path that
+produced it: a reviewed collector, run by the authorised identity, writing
+through the ingestion helper with the set compiled into it.
+
+The record model and ingestion check membership only. Provenance is the
+collection path's to establish.
 
 **Contradicting fresh observations yield `unknown`, never a winner.** Two or more
 fresh observations of the same dimension for the same subject, from different
@@ -508,9 +527,30 @@ is.
 
 ### When a state is derived, and which freshness it carries
 
-**Derivation is explicitly invoked and append-only.** There is no background
-daemon and no scheduler: every evaluation writes a new state record carrying its
-own `evaluated_at`, and a state is superseded rather than edited.
+**Derivation is explicitly invoked and append-only.** An invocation is either
+an operator's command or a one-shot run, started by a root-installed systemd
+timer, of a restricted Health evaluator whose scope, policy and schedule the
+operator has authorised. Authorising the schedule authorises its runs, so
+individual runs need no further approval.
+
+The following hold for every invocation:
+
+- No Health process stays resident; there is no Health daemon in this release.
+- Nothing evaluates in response to evidence arriving.
+- Evaluation writers never overlap: a run holds the store's critical section,
+  and a second run does not write concurrently with it.
+- Every run is deterministic and writes new state records carrying their own
+  `evaluated_at`. A state is superseded rather than edited.
+- Evaluation authority grants no remediation authority. The evaluator writes
+  only Health records, a recommendation stays advisory, and no Fabric
+  behaviour changes.
+
+The timer is the initial mechanism, not a permanent prohibition on a future
+governed scheduling mechanism, which would need its own decision.
+
+*Amended 2026-12-18. The text replaced: "There is no background daemon and no
+scheduler: every evaluation writes a new state record carrying its own
+`evaluated_at`, and a state is superseded rather than edited."*
 
 **Two different freshnesses exist and must not be confused.**
 
