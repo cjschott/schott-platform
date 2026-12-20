@@ -148,4 +148,80 @@ Tests Executed:
 Commands Run:
 Known Risks:
 Architecture Decisions:
-Questions for Reviewer:
+Questions for Reviewer:```
+
+The REVIEW PACKAGE belongs at the end of the committed engineering report
+(see "Engineering Reporting Standard" below), not in the terminal summary.
+
+## Engineering Reporting Standard
+
+This standard is permanent. It applies after context compaction and across
+all future development sessions.
+
+### Authoritative engineering reports
+
+GitHub (`cjschott/schott-platform`) is the authoritative location for
+engineering review evidence. Independent reviewers read committed reports and
+implementation changes directly from the repository.
+
+For every completed implementation increment, architecture review,
+investigation or significant engineering task:
+
+1. Write the complete engineering report under the existing
+   `docs/development/reports/` hierarchy.
+2. Update applicable ADRs, engineering ledgers and runbooks.
+3. Preserve detailed validation results, test changes, mutation results,
+   implementation decisions, known limitations, deviations and unresolved
+   questions.
+4. Commit and push the report and associated authorized changes.
+5. Confirm the remote branch contains the reported commit.
+6. Provide a commit-pinned GitHub URL to the engineering report
+   (`https://github.com/cjschott/schott-platform/blob/<full-sha>/<path>`).
+
+Do not commit credentials, secrets, private keys, tokens or sensitive
+production data.
+
+Do not substitute a shortened engineering report for the full report. Only
+the terminal summary is shortened.
+
+### Terminal reporting
+
+Final terminal summaries should normally be no more than 25 lines, in this
+format. Omit fields that are not applicable.
+
+```
+=== KYRI ENGINEERING STATUS ===
+
+Task:
+Status:
+Branch:
+HEAD:
+GitHub: PUSHED / NOT PUSHED
+Working tree: CLEAN / DIRTY
+
+Validation:
+  Quick:
+  Full:
+  Mutations:
+  CI:
+
+Production changes:
+
+Review URL:
+Decisions required:
+Critical findings:
+Next action:
+
+=== END STATUS ===
+```
+
+- Do not repeat the full engineering report, changed-file tables,
+  architecture analysis, validation logs or lengthy operator command blocks in
+  the terminal.
+- Put operator command blocks in committed runbooks and reference their paths
+  and sections.
+- Critical failures, unexpected changes, security concerns and blockers must
+  always be disclosed in the terminal summary. Never hide a material finding to
+  satisfy the length limit.
+- Do not claim successful validation, a clean tree, a successful push or
+  completed CI unless verified.
