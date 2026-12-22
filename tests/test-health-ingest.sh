@@ -1281,10 +1281,25 @@ for path in sorted((root / "tools/health").rglob("*.py")):
 # ENG-0006-H8/H9. `observations.py` is the second writer, and the L-10
 # property is kept by checking WHAT it writes: every one of its calls names
 # the observation kind, so it is not an envelope writer.
-check(sorted(set(writers)) == ["tools/health/ingest.py", "tools/health/observations.py",
-                               "tools/health/store.py"],
-      f"only ingest.py and observations.py write records, through the store: "
-      f"{sorted(set(writers))}")
+# ENG-0006-H10. `derivation.py` is the third, held to the same rule: every
+# write names the state kind.
+check(sorted(set(writers)) == ["tools/health/derivation.py", "tools/health/ingest.py",
+                               "tools/health/observations.py", "tools/health/store.py"],
+      f"only ingest.py, observations.py and derivation.py write records, through "
+      f"the store: {sorted(set(writers))}")
+state_writes = [
+    node for node in ast.walk(ast.parse(
+        (root / "tools/health/derivation.py").read_text(encoding="utf-8")))
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    and node.func.attr in ("write_record", "write_atomic")]
+from tools.health import derivation as _derivation  # noqa: E402
+check(state_writes
+      and all(node.func.attr == "write_record" and node.args
+              and isinstance(node.args[0], ast.Name) and node.args[0].id == "STATE"
+              for node in state_writes)
+      and _derivation.STATE == "capability-health-state",
+      "derivation.py writes only the state kind, so ingest.py remains the only "
+      "envelope writer")
 observation_writes = [
     node for node in ast.walk(ast.parse(
         (root / "tools/health/observations.py").read_text(encoding="utf-8")))

@@ -275,6 +275,13 @@ done
 # collector set is a parameter, because the collector registry imports Trust.
 # There is still no collector, CLI or `__main__`; `collector.py` stays an
 # intruder.
+#
+# ENG-0006-H10 added `derivation.py`, component D1c: state derivation, the
+# fourth module that may name the allocator. ENG-0006-H13 added `outcomes.py`,
+# stage 2 of component E1: attribution of execution outcomes, ingesting through
+# `observations.py`. Neither imports anything from outside this package; the
+# stage that reads the Capability store is `tools/health_collection/`, outside
+# it. There is still no CLI and no `__main__`.
 HEALTH_MODULE_ALLOWLIST=(
   "tools/health/__init__.py"
   "tools/health/records.py"
@@ -286,6 +293,8 @@ HEALTH_MODULE_ALLOWLIST=(
   "tools/health/ingest.py"
   "tools/health/operator.py"
   "tools/health/observations.py"
+  "tools/health/derivation.py"
+  "tools/health/outcomes.py"
 )
 
 # Echoes every file under $1 that the allowlist does not name exactly.
@@ -342,6 +351,8 @@ else
   cp "${ROOT}/tools/health/ingest.py" "${allowlist_fixture}/ingest.py"
   cp "${ROOT}/tools/health/operator.py" "${allowlist_fixture}/operator.py"
   cp "${ROOT}/tools/health/observations.py" "${allowlist_fixture}/observations.py"
+  cp "${ROOT}/tools/health/derivation.py" "${allowlist_fixture}/derivation.py"
+  cp "${ROOT}/tools/health/outcomes.py" "${allowlist_fixture}/outcomes.py"
   if [[ -z "$(health_unapproved_files "${allowlist_fixture}")" ]]; then
     pass "the allowlist accepts a tree holding exactly the approved modules"
   else
@@ -361,7 +372,10 @@ else
                   ingest_store.py ingest cli.py verify.py approve.py \
                   publish.py helper.py observations_v2.py observations.pyc \
                   xobservations.py observation.py observations_store.py \
-                  observations; do
+                  observations derivation_v2.py derivation.pyc xderivation.py \
+                  derive.py derivations.py derivation outcomes_v2.py \
+                  outcomes.pyc xoutcomes.py outcome.py outcomes_store.py \
+                  outcomes; do
     : > "${allowlist_fixture}/${intruder}"
     if [[ -n "$(health_unapproved_files "${allowlist_fixture}")" ]]; then
       pass "the allowlist rejects an unapproved module: ${intruder}"
@@ -750,7 +764,7 @@ HEALTHIMPORTS
       'import tools.common.immutable_store' \
       'import tools.common.immutable_store as _S' \
       'from ...tools.common.immutable_store import ImmutableStore'; do
-    for health_victim in __init__ records errors conditions freshness hysteresis ingest observations; do
+    for health_victim in __init__ records errors conditions freshness hysteresis ingest observations derivation outcomes; do
       printf '%s\n' "${health_moved_form}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -766,7 +780,7 @@ HEALTHIMPORTS
   done
   # The same for the serialiser. `yaml` is the store's alone.
   for health_moved_yaml in 'import yaml' 'import yaml as _y' 'from yaml import safe_load'; do
-    for health_victim in __init__ records errors conditions freshness hysteresis ingest operator observations; do
+    for health_victim in __init__ records errors conditions freshness hysteresis ingest operator observations derivation outcomes; do
       printf '%s\n' "${health_moved_yaml}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -790,7 +804,7 @@ HEALTHIMPORTS
       'from ..common.trusted_source import open_trusted_regular_file' \
       'from tools.common.trusted_source import TrustedSourceError' \
       'import tools.common.trusted_source as _t'; do
-    for health_victim in __init__ records errors conditions freshness hysteresis store observations; do
+    for health_victim in __init__ records errors conditions freshness hysteresis store observations derivation outcomes; do
       printf '%s\n' "${health_moved_form}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -875,7 +889,7 @@ HEALTHIMPORTS
       'exec("x=1")' \
       'import tools.common.secrets' \
       'from ..common import anything_else'; do
-    for health_victim in records store ingest observations; do
+    for health_victim in records store ingest observations derivation outcomes; do
       printf '%s\n' "${health_still_forbidden}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -930,8 +944,13 @@ HEALTHSCANNED
   #
   # ENG-0006-H8/H9. `observations.py` allocates the observation identifier and
   # is held to the same narrower rule as ingestion.
+  #
+  # ENG-0006-H10. `derivation.py` allocates the state identifier and is held to
+  # the same narrower rule. `outcomes.py` allocates nothing -- it writes only
+  # through `observations.py` -- and is not excepted.
   HEALTH_STORAGE_NAME_EXCEPTIONS=("tools/health/store.py" "tools/health/ingest.py"
-                                  "tools/health/observations.py")
+                                  "tools/health/observations.py"
+                                  "tools/health/derivation.py")
   health_storage_names="$(
     grep -rlE 'ImmutableStore|allocate_id|/var/lib/kyri' \
       "${ROOT}/tools/health" --include='*.py' 2>/dev/null \
@@ -951,12 +970,12 @@ HEALTHSCANNED
   # line -- the same reason the forbidden sets and the permitted import set
   # are pinned.
   if [[ "${HEALTH_STORAGE_NAME_EXCEPTIONS[*]}" \
-        == "tools/health/store.py tools/health/ingest.py tools/health/observations.py" ]]; then
-    pass "the storage-name exemption names the store and the two ingestion modules alone"
+        == "tools/health/store.py tools/health/ingest.py tools/health/observations.py tools/health/derivation.py" ]]; then
+    pass "the storage-name exemption names the store, the two ingestion modules and derivation alone"
   else
     fail "the storage-name exemption changed: ${HEALTH_STORAGE_NAME_EXCEPTIONS[*]}"
   fi
-  for health_ingesting_module in ingest observations; do
+  for health_ingesting_module in ingest observations derivation; do
     if ! grep -qE 'ImmutableStore|/var/lib/kyri' \
          "${ROOT}/tools/health/${health_ingesting_module}.py"; then
       pass "tools/health/${health_ingesting_module}.py names no store base class and no production root"
@@ -967,7 +986,7 @@ HEALTHSCANNED
   # And each pure module is checked BY NAME as well as by the scan above. A
   # scan with an exemption list can be widened; an enumeration cannot be,
   # without deleting a line that says which module stopped being checked.
-  for health_pure_module in __init__ records errors conditions freshness hysteresis; do
+  for health_pure_module in __init__ records errors conditions freshness hysteresis outcomes; do
     if ! grep -qE 'ImmutableStore|allocate_id|/var/lib/kyri' \
          "${ROOT}/tools/health/${health_pure_module}.py" 2>/dev/null; then
       pass "tools/health/${health_pure_module}.py names no store, allocator or production root"

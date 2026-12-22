@@ -157,11 +157,14 @@ MODEL_BEFORE="$(find platform-model -type f -exec sha256sum {} + 2>/dev/null \
 #
 # ENG-0006-H8/H9 added one, run in both modes: the Health observation
 # ingestion suite (fixture-only).
+#
+# ENG-0006-H10 and H13 added two, both run in both modes: the Health state
+# derivation suite and the execution-outcome collection suite (fixture-only).
 if (( QUICK == 1 )); then
-  TOTAL_STEPS=154
+  TOTAL_STEPS=156
   printf '── Validation (quick mode) — %s\n' "${STARTED_AT}"
 else
-  TOTAL_STEPS=179
+  TOTAL_STEPS=181
   printf '── Validation (full) — %s\n' "${STARTED_AT}"
 fi
 
@@ -1134,6 +1137,14 @@ run "Health envelope ingestion" bash tests/test-health-ingest.sh
 # disposable fixture stores; no production path, no network, about a second,
 # so it runs in quick mode too.
 run "Health observation ingestion" bash tests/test-health-observations.sh
+# ENG-0006-H10. State derivation against disposable fixture stores and
+# approval directories; no production path, no network, about a second, so it
+# runs in quick mode too.
+run "Health state derivation" bash tests/test-health-derivation.sh
+# ENG-0006-H13. The execution-outcome collector's two stages against fixture
+# Capability and Health stores, including the two stages joined by a pipe; no
+# production path, no network, a few seconds, so it runs in quick mode too.
+run "Health execution-outcome collection" bash tests/test-health-collection.sh
 # ENG-0006-H18. The operator commands and the three installed helpers, driven
 # against fixture approval directories, stores and a fixture "installed"
 # library; the approval prompt runs on a real pseudo-terminal. No production
