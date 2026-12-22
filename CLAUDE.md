@@ -148,7 +148,8 @@ Tests Executed:
 Commands Run:
 Known Risks:
 Architecture Decisions:
-Questions for Reviewer:```
+Questions for Reviewer:
+```
 
 The REVIEW PACKAGE belongs at the end of the committed engineering report
 (see "Engineering Reporting Standard" below), not in the terminal summary.
