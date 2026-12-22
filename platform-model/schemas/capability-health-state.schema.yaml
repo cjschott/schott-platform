@@ -187,6 +187,21 @@ envelope_citation:
   introduces_new_version_concept: false
   redefines_supersession: false
 
+# ENG-0006 Q-H10-2 (amended 2026-12-21). An evaluation that ran and found no
+# usable observation writes a state citing nothing, so "ran and found nothing"
+# is distinguishable from "never ran". Only these three inert states may do so:
+# each asserts nothing about the subject, so an empty citation can support
+# neither a positive claim nor a subtraction. `healthy`, `degraded` and
+# `unavailable` always cite at least one observation. Nothing is substituted
+# for a missing citation: no envelope or policy identifier stands in for an
+# observation, and no identifier is invented. Re-checkable as "no observation
+# of this subject was usable at evaluated_at", given the append-only store.
+empty_citation_permitted_for_states:
+  - unknown
+  - unmonitored
+  - insufficient-policy
+citation_substitution: forbidden
+
 # Health subtracts from what other layers allowed. It never overrides any of
 # these, however good the reading is.
 cannot_override:
@@ -239,8 +254,9 @@ required_fields:
   # field and `envelope_id` are null together or valid together, never one of
   # each.
   - envelope_version
-  # The evidence. A state that cited nothing could not be re-checked, which
-  # would make it an opinion.
+  # The evidence. A finding or a positive claim that cited nothing could not
+  # be re-checked, which would make it an opinion. Amended 2026-12-21 (ruling
+  # on Q-H10-2): see `empty_citation_permitted_for_states`.
   - derived_from_observation_ids
   - freshness
   # Written, not a code. "Which dimension, against which declared limit" is

@@ -151,7 +151,7 @@ def obs(*, dimension="latency", value="1500", age=10, status="collected",
         "unit": unit if unit is not None else DIMENSION_UNITS[dimension],
         "observed_at": stamp(-age),
         "collector_id": "COLL-0001",
-        "source_fingerprint": "sha256:abc",
+        "source_fingerprint": "sha256:" + "a" * 64,
         "collection_status": status,
         "provenance": {"tool": "test"},
     }
@@ -316,7 +316,7 @@ try:
         "subject_id": "CINST-000007", "dimension": "latency",
         "measured_value": "1500", "unit": "seconds",
         "observed_at": stamp(-10), "collector_id": "COLL-0001",
-        "source_fingerprint": "sha256:abc", "collection_status": "collected",
+        "source_fingerprint": "sha256:" + "a" * 64, "collection_status": "collected",
         "provenance": {"tool": "test"}})
     check(False, "H1 refuses an observation whose unit is not its dimension's")
 except E.HealthRecordError as error:

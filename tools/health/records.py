@@ -52,6 +52,11 @@ SUBJECT_TYPES = ("capability-instance", "capability-host")
 HEALTH_STATES = ("unknown", "unmonitored", "insufficient-policy", "healthy",
                  "degraded", "unavailable", "withheld")
 
+# ENG-0006 Q-H10-2. The states that may cite no observation, mirroring the
+# CHSTATE schema's `empty_citation_permitted_for_states`. Not `withheld`: it
+# has no producer, and the ruling names these three.
+EMPTY_CITATION_STATES = ("unknown", "unmonitored", "insufficient-policy")
+
 RECOMMENDATIONS = ("investigate", "review-envelope", "verify-observation-source",
                    "consider-manual-drain")
 
@@ -99,6 +104,11 @@ MEASURED_VALUE_DOMAINS: Mapping[str, str] = {
     "milliseconds": "non-negative",
     "percent": "zero-to-one-hundred",
 }
+
+# ENG-0006 Q-H8-1. `source_fingerprint` is `sha256:` and exactly 64 lowercase
+# hexadecimal characters, matching the CHOBS schema's `source_fingerprint_form`.
+# Matched with `fullmatch`, so a trailing newline is not part of a digest.
+SOURCE_FINGERPRINT = re.compile(r"sha256:[0-9a-f]{64}")
 
 # Which subjects each dimension may describe. A package is absent from every
 # one: it is not a running thing, so an availability or latency claim about one
@@ -324,10 +334,11 @@ def _measured_value(kind: str, unit: str, value: Any) -> str:
     return value
 
 
-def _id_sequence(kind: str, field: str, value: Any, family: str) -> tuple[str, ...]:
+def _id_sequence(kind: str, field: str, value: Any, family: str, *,
+                 empty_permitted: bool = False) -> tuple[str, ...]:
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise E.refuse(E.FIELD_TYPE_INVALID, kind=kind, field=field, detail="sequence")
-    if not value:
+    if not value and not empty_permitted:
         raise E.refuse(E.FIELD_EMPTY, kind=kind, field=field)
     return tuple(_identifier(kind, field, item, family, code=E.REFERENCE_MALFORMED)
                  for item in value)
@@ -717,7 +728,14 @@ def _validate_observation(kind: str, p: Mapping[str, Any]) -> None:
         raise E.refuse(E.UNIT_MISMATCH, kind=kind, field="unit", detail=dimension)
     _instant(kind, "observed_at", p["observed_at"])
     _text(kind, "collector_id", p["collector_id"])
-    _text(kind, "source_fingerprint", p["source_fingerprint"])
+    # ENG-0006 Q-H8-1. A content identity of the source evidence, in one
+    # declared form: an unkeyed SHA-256 digest, so the same content always
+    # yields the same value and anyone holding it can recompute it. It
+    # authenticates nothing -- not the collector, and not the source.
+    fingerprint = _text(kind, "source_fingerprint", p["source_fingerprint"])
+    if not SOURCE_FINGERPRINT.fullmatch(fingerprint):
+        raise E.refuse(E.FIELD_TYPE_INVALID, kind=kind,
+                       field="source_fingerprint", detail="sha256-digest")
     status = _member(kind, "collection_status", p["collection_status"],
                      COLLECTION_STATUSES)
     # A failed collection has NO measurement. Recording a zero would be
@@ -784,8 +802,13 @@ def _validate_state(kind: str, p: Mapping[str, Any]) -> None:
         _identifier(kind, "envelope_id", p["envelope_id"],
                     "capability-health-envelope", code=E.REFERENCE_MALFORMED)
         _whole(kind, "envelope_version", p["envelope_version"], minimum=1)
+    # ENG-0006 Q-H10-2. An evaluation that ran and found no usable
+    # observation is recorded, so it can be told apart from one that never
+    # ran. Only a state that asserts nothing about the subject may cite
+    # nothing; `healthy`, `degraded` and `unavailable` still cite evidence.
     _id_sequence(kind, "derived_from_observation_ids",
-                 p["derived_from_observation_ids"], "capability-health-observation")
+                 p["derived_from_observation_ids"], "capability-health-observation",
+                 empty_permitted=state in EMPTY_CITATION_STATES)
     _member(kind, "freshness", p["freshness"], FRESHNESS)
     _text(kind, "reason", p["reason"])
     _instant(kind, "evaluated_at", p["evaluated_at"])

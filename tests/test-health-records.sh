@@ -1502,6 +1502,104 @@ payload["collection_status"] = "failed"
 check(parse(OBS_KIND, payload).measured_value is None,
       "a failed collection's null value is not domain-checked")
 
+print("--- ENG-0006 Q-H8-1: source_fingerprint is a sha256 content identity ---")
+check(OBS_SCHEMA["source_fingerprint_form"] == "^sha256:[0-9a-f]{64}$",
+      "the CHOBS schema declares sha256: and 64 lowercase hex characters")
+check(OBS_SCHEMA["source_fingerprint_meaning"] == "content-identity"
+      and OBS_SCHEMA["source_fingerprint_authenticates"] is False,
+      "the schema declares a content identity that authenticates nothing")
+
+
+def observation_fingerprinted(value):
+    payload = copy.deepcopy(VALID[OBS_KIND])
+    payload["source_fingerprint"] = value
+    return payload
+
+
+# Written here, not read from the module.
+for value in ("sha256:" + "0" * 64, "sha256:" + "f" * 64,
+              "sha256:" + "0123456789abcdef" * 4):
+    check(parse(OBS_KIND, observation_fingerprinted(value)).source_fingerprint == value,
+          f"the fingerprint {value[:14]}... is admitted unchanged")
+MALFORMED_FINGERPRINTS = (
+    "sha256:abc", "sha256:" + "a" * 63, "sha256:" + "a" * 65,
+    "sha256:" + "A" * 64, "SHA256:" + "a" * 64, "sha512:" + "a" * 64,
+    "sha256-" + "a" * 64, "a" * 64, "sha256:" + "g" * 64,
+    "sha256: " + "a" * 63, " sha256:" + "a" * 64, "sha256:" + "a" * 64 + "\n",
+    "sha256:" + "a" * 64 + " ", "sha256:", "opaque-token",
+)
+for value in MALFORMED_FINGERPRINTS:
+    try:
+        parse(OBS_KIND, observation_fingerprinted(value))
+        check(False, f"the malformed fingerprint {value[:16]!r} is refused")
+    except E.HealthRecordError as error:
+        check(error.code == E.FIELD_TYPE_INVALID and error.field == "source_fingerprint"
+              and error.detail == "sha256-digest" and value not in str(error),
+              f"the malformed fingerprint {value[:16]!r} is refused, unechoed")
+for value in (None, 1, b"sha256:" + b"a" * 64, ["sha256:" + "a" * 64]):
+    try:
+        parse(OBS_KIND, observation_fingerprinted(value))
+        check(False, f"a {type(value).__name__} fingerprint is refused")
+    except E.HealthRecordError as error:
+        check(error.code == E.FIELD_TYPE_INVALID,
+              f"a {type(value).__name__} fingerprint is refused, not coerced")
+try:
+    parse(OBS_KIND, observation_fingerprinted("   "))
+    check(False, "a blank fingerprint is refused")
+except E.HealthRecordError as error:
+    check(error.code == E.FIELD_EMPTY, "a blank fingerprint is refused as empty")
+# The form is the same whether or not the collection succeeded.
+failed = observation_fingerprinted("sha256:abc")
+failed["collection_status"] = "failed"
+failed["measured_value"] = None
+try:
+    parse(OBS_KIND, failed)
+    check(False, "a failed collection's fingerprint is held to the same form")
+except E.HealthRecordError as error:
+    check(error.field == "source_fingerprint",
+          "a failed collection's fingerprint is held to the same form")
+
+print("--- ENG-0006 Q-H10-2: only an inert state may cite no observation ---")
+EMPTY_PERMITTED = SCHEMA[STATE_KIND]["empty_citation_permitted_for_states"]
+# Written from the ruling: "unknown, unmonitored and insufficient-policy".
+check(EMPTY_PERMITTED == ["unknown", "unmonitored", "insufficient-policy"],
+      "the CHSTATE schema permits an empty citation for exactly the three inert states")
+check(SCHEMA[STATE_KIND]["citation_substitution"] == "forbidden",
+      "the CHSTATE schema forbids substituting anything for a citation")
+check(set(EMPTY_PERMITTED) <= set(SCHEMA[STATE_KIND]["inert_states"])
+      and not set(EMPTY_PERMITTED) & set(SCHEMA[STATE_KIND]["states_supporting_positive_claim"]),
+      "no state that supports a positive claim may cite nothing")
+check(tuple(H.EMPTY_CITATION_STATES) == tuple(EMPTY_PERMITTED),
+      "the module's empty-citation states are the schema's")
+for state_value in SCHEMA[STATE_KIND]["enums"]["state"]:
+    envelope = (None, None) if state_value == "unmonitored" else ("CHENV-0001", 1)
+    payload = cited(state_value, envelope[0], envelope[1], **extra_for(state_value))
+    payload["derived_from_observation_ids"] = []
+    expected = state_value in ("unknown", "unmonitored", "insufficient-policy")
+    try:
+        record = parse(STATE_KIND, payload)
+        accepted = record.derived_from_observation_ids == ()
+    except E.HealthRecordError as error:
+        accepted = False
+        check(error.code == E.FIELD_EMPTY
+              and error.field == "derived_from_observation_ids",
+              f"{state_value} citing nothing is refused as an empty citation")
+    check(accepted is expected,
+          f"{state_value} citing nothing: accepted={expected}")
+# An empty citation is still a sequence, and a non-empty one is still checked.
+for state_value in ("unknown", "unmonitored", "insufficient-policy"):
+    envelope = (None, None) if state_value == "unmonitored" else ("CHENV-0001", 1)
+    for bad in ("", None, {}, "CHOBS-000001", ["CHSTATE-000001"], [""]):
+        payload = cited(state_value, envelope[0], envelope[1], **extra_for(state_value))
+        payload["derived_from_observation_ids"] = bad
+        refuses(STATE_KIND, payload,
+                f"{state_value}: a citation of {bad!r} is still refused")
+# Degradation events are unchanged: a transition always cites its interval.
+payload = copy.deepcopy(VALID["capability-degradation-event"])
+payload["derived_from_observation_ids"] = []
+refuses("capability-degradation-event", payload,
+        "a degradation event citing nothing is still refused")
+
 print("--- ENG-0006 ruling 6: the evaluation trigger declaration ---")
 STATE_SCHEMA = SCHEMA["capability-health-state"]
 check(STATE_SCHEMA["evaluation_trigger"] == "explicitly-invoked"

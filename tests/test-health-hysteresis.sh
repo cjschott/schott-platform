@@ -135,7 +135,7 @@ def obs(*, age, value="3000", dimension="latency", status="collected",
         "dimension": dimension,
         "measured_value": value if status == "collected" else None,
         "unit": DIMENSION_UNITS[dimension], "observed_at": stamp(-age),
-        "collector_id": "COLL-0001", "source_fingerprint": "sha256:abc",
+        "collector_id": "COLL-0001", "source_fingerprint": "sha256:" + "a" * 64,
         "collection_status": status, "provenance": {"tool": "test"}})
 
 

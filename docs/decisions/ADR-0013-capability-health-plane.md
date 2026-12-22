@@ -24,6 +24,12 @@
 > one-shot timer; the replaced sentence is quoted where it stood
 > (§When a state is derived).
 
+> **Amended 2026-12-21 at ENG-0006 (H10/H13 rulings).** The fingerprint form
+> and meaning (§Collector identity); the execution-outcome collector's
+> identity, emission and timestamp (§Execution outcomes); and the derivation
+> rules for findings, evidence loss and empty citations (§When a state is
+> derived).
+
 > **This ADR defines architecture only. There is no runtime implementation in
 > this release** — no health engine, no collectors, no probes, no heartbeat
 > receiver, no evaluation loop, no rerouting, no drain, no quarantine, no
@@ -224,6 +230,17 @@ through the ingestion helper with the set compiled into it.
 The record model and ingestion check membership only. Provenance is the
 collection path's to establish.
 
+**`source_fingerprint` is a content identity, not an authentication**
+(amended 2026-12-21, ruling on Q-H8-1). Its form is `sha256:` followed by
+exactly 64 lowercase hexadecimal characters, and the record model refuses any
+other. It is an unkeyed digest: identical source content yields an identical
+fingerprint, and anyone holding the content can recompute it, so it names
+*what* was collected and authenticates neither the collector nor the source.
+Each collector's preimage is declared in that collector's reviewed
+specification, and no implicit coercion may form part of it. For
+`capability-outcome` (H13) it is the SHA-256 of the complete, validated
+`capability-result` record under `kyri-strict-canonical-json/v1`.
+
 **Contradicting fresh observations yield `unknown`, never a winner.** Two or more
 fresh observations of the same dimension for the same subject, from different
 `collector_id`s, disagreeing about the declared condition, produce **`unknown`**
@@ -284,6 +301,43 @@ fact about Kyri, not about the subject, and belongs with the
 observability-of-the-observer dimensions rather than among a subject's health
 findings. Defining it is deferred; inventing it now would create a dimension
 whose semantics could not be defended.
+
+**The collector** (amended 2026-12-21, H13 boundary ruling and Q-H13-1). It
+is registered as `capability-outcome` and runs as two stages joined by a pipe
+inside one operator-authorised, root-installed one-shot unit:
+
+- **Stage 1** (`tools/health_collection`) runs as the Capability store's owner,
+  opens the store with `open_for_read`, and writes one fact or one refusal per
+  `capability-result`. It may import `tools.capability.store`,
+  `tools.capability.records` and `tools.common`, and nothing from Health,
+  Fabric, Trust or the collectors.
+- **Stage 2** (`tools.health.outcomes`) runs as `kyri-health`, applies the
+  table above, and ingests through observation ingestion. It writes
+  `collector_id` itself from a compiled constant, with a compiled collector
+  set; a fact names no collector, dimension, unit or value.
+
+**One observation per qualifying result**, valued `"1"`: `success-count` for a
+`completed` result whose output was admitted, `failure-count` for a
+`provider-error`, and nothing for any other class. `cancelled`, which the
+runtime emits nowhere, is refused as unmapped, as the contract translation
+already refuses it, so its first appearance needs a ruling; it never counts. A `completed` result with no
+admitted output (G11-AN's `result-missing`) counts as neither, pending review.
+**`observed_at` is the result's `ended_at`**, the execution's own end; a
+missing or invalid `ended_at` is refused, never replaced by `recorded_at` or
+the current time. Re-collecting the same result replays; a result whose
+stored observation differs from what it would now produce is refused, so one
+result is counted at most once.
+
+**Absence of failure observations is not health.** A windowed `failure-count`
+with no failure in its window holds fewer than `min_samples` observations and
+is `unknown`. "The collector ran and saw only successes" is distinguishable
+from "the collector did not run" by the `success-count` observations the run
+left, and neither establishes `healthy` through `failure-count`.
+
+**The trust limit.** The Capability store's owner writes CRES and runs stage 1,
+so provenance extends to the Capability store and no further. Authenticating
+CRES is a Capability-plane question. No Capability store permission changes,
+and the Fabric is not read: the subject is the invocation's `instance_id`.
 
 ### The operational envelope
 
@@ -551,6 +605,31 @@ governed scheduling mechanism, which would need its own decision.
 *Amended 2026-12-18. The text replaced: "There is no background daemon and no
 scheduler: every evaluation writes a new state record carrying its own
 `evaluated_at`, and a state is superseded rather than edited."*
+
+**What a derivation writes** (amended 2026-12-21, rulings on Q-H10-1,
+Q-H10-2 and Q-H10-3):
+
+- **A violation that has not satisfied hysteresis never supports `healthy`.**
+  With no prior state it is `unknown`, with its reason written. From a prior
+  `healthy` it is `unknown` too: current evidence no longer supports the
+  positive claim.
+- **A finding stands until it is disproved.** A prior `degraded` or
+  `unavailable` is retained, per dimension, until that dimension's exit
+  condition satisfies its hysteresis. Evidence loss is not recovery, and a move
+  into an inert state never clears an established finding, so it can never
+  indirectly restore eligibility the finding removed. A retained finding cites
+  the observations that established it, recorded apart from the current
+  evidence, and no current observation is presented as supporting it. This is
+  the invariant H15 and H16 must preserve.
+- **A move into an inert state on evidence loss** needs no conventional
+  hysteresis proof. The state record carries the actual reason and supersedes
+  its predecessor, so the history is complete. How the transition record
+  (`capability-degradation-event`) represents such a move is H11's, and the
+  conflict with its current required fields is returned for review.
+- **An evaluation that ran and found nothing is recorded.** `unknown`,
+  `unmonitored` and `insufficient-policy` may cite no observation;
+  `healthy`, `degraded` and `unavailable` always cite at least one. Nothing is
+  substituted for a missing citation.
 
 **Two different freshnesses exist and must not be confused.**
 

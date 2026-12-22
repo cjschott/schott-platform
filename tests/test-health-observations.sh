@@ -196,6 +196,13 @@ for label, payload, code in (
         ("a verdict", variant(verdict="fine"), "forbidden-field"),
         ("no fingerprint", variant(source_fingerprint=...), "missing-required-field"),
         ("an empty fingerprint", variant(source_fingerprint="  "), "field-empty"),
+        # Q-H8-1: sha256: and exactly 64 lowercase hex characters.
+        ("a short fingerprint", variant(source_fingerprint="sha256:abc"),
+         "field-type-invalid"),
+        ("an uppercase fingerprint", variant(source_fingerprint="sha256:" + "A" * 64),
+         "field-type-invalid"),
+        ("another algorithm", variant(source_fingerprint="md5:" + "a" * 32),
+         "field-type-invalid"),
         ("no collector", variant(collector_id=...), "missing-required-field"),
         ("a non-string collector", variant(collector_id=7), "field-type-invalid"),
         ("a collected reading without a value", variant(measured_value=None),

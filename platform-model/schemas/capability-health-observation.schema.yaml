@@ -95,6 +95,19 @@ measured_value_domain_by_unit:
   milliseconds: non-negative
   percent: zero-to-one-hundred
 
+# ENG-0006 Q-H8-1. `source_fingerprint` is a CONTENT IDENTITY of the source
+# evidence: an unkeyed SHA-256 digest, `sha256:` and 64 lowercase hex
+# characters. The same content always yields the same value, and anyone holding
+# the content can recompute it, so it authenticates nothing -- neither the
+# collector nor the source. Its preimage is declared per collector in that
+# collector's reviewed specification and is never left to a producer; no
+# implicit coercion (such as stringifying a value JSON cannot represent) may
+# form any part of it. `capability-outcome` (H13): SHA-256 of the complete,
+# validated `capability-result` record under `kyri-strict-canonical-json/v1`.
+source_fingerprint_form: '^sha256:[0-9a-f]{64}$'
+source_fingerprint_meaning: content-identity
+source_fingerprint_authenticates: false
+
 # An unregistered collector_id is refused. The registry is the existing closed
 # one, so no parallel identity system is introduced.
 collector_identity: closed-registry
@@ -121,6 +134,19 @@ contradiction_requires_review: true
 failure_count_counts: subject-attributable-only
 platform_side_failures_count: never
 ambiguous_failures_count: never
+
+# ENG-0006-H13 (amended 2026-12-21, Q-H13-1). The `capability-outcome`
+# collector emits one observation per qualifying capability result, valued
+# "1", observed at the result's `ended_at` -- never `recorded_at`, never the
+# current time, and refused rather than substituted when absent or invalid.
+# Re-collecting a result is idempotent. No failure observation in a window is
+# not health: the windowed count is below its minimum and so `unknown`.
+execution_outcome_collector: capability-outcome
+execution_outcome_emission: one-observation-per-qualifying-result
+execution_outcome_measured_value: '1'
+execution_outcome_observed_at: ended_at
+execution_outcome_timestamp_substitution: forbidden
+execution_outcome_recollection: idempotent
 
 enums:
   subject_type:

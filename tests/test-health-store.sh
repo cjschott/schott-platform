@@ -151,7 +151,7 @@ def observation(identifier="CHOBS-000001"):
         "subject_id": "CINST-000007", "dimension": "latency",
         "measured_value": "1500", "unit": "milliseconds",
         "observed_at": "2026-10-22T12:00:00+00:00", "collector_id": "COLL-0001",
-        "source_fingerprint": "sha256:abc", "collection_status": "collected",
+        "source_fingerprint": "sha256:" + "a" * 64, "collection_status": "collected",
         "provenance": {"tool": "test"}})
 
 
