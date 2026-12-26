@@ -282,6 +282,13 @@ done
 # `observations.py`. Neither imports anything from outside this package; the
 # stage that reads the Capability store is `tools/health_collection/`, outside
 # it. There is still no CLI and no `__main__`.
+#
+# The H10/H13 completion added `collector_registry.py` (Q-H13-3), Health's
+# closed collector registry -- a compiled literal that imports only the
+# standard library -- and `observation_index.py` (TD-1), the rebuildable index
+# behind observation replay. The index reads records through the store and
+# writes only its own files under `sequences/`; it names no store base, no
+# allocator and no production root, and `yaml` stays the store's alone.
 HEALTH_MODULE_ALLOWLIST=(
   "tools/health/__init__.py"
   "tools/health/records.py"
@@ -295,6 +302,8 @@ HEALTH_MODULE_ALLOWLIST=(
   "tools/health/observations.py"
   "tools/health/derivation.py"
   "tools/health/outcomes.py"
+  "tools/health/collector_registry.py"
+  "tools/health/observation_index.py"
 )
 
 # Echoes every file under $1 that the allowlist does not name exactly.
@@ -353,6 +362,8 @@ else
   cp "${ROOT}/tools/health/observations.py" "${allowlist_fixture}/observations.py"
   cp "${ROOT}/tools/health/derivation.py" "${allowlist_fixture}/derivation.py"
   cp "${ROOT}/tools/health/outcomes.py" "${allowlist_fixture}/outcomes.py"
+  cp "${ROOT}/tools/health/collector_registry.py" "${allowlist_fixture}/collector_registry.py"
+  cp "${ROOT}/tools/health/observation_index.py" "${allowlist_fixture}/observation_index.py"
   if [[ -z "$(health_unapproved_files "${allowlist_fixture}")" ]]; then
     pass "the allowlist accepts a tree holding exactly the approved modules"
   else
@@ -375,7 +386,11 @@ else
                   observations derivation_v2.py derivation.pyc xderivation.py \
                   derive.py derivations.py derivation outcomes_v2.py \
                   outcomes.pyc xoutcomes.py outcome.py outcomes_store.py \
-                  outcomes; do
+                  outcomes collector_registry_v2.py collector_registry.pyc \
+                  xcollector_registry.py collectors.py registry.py \
+                  collector_registry observation_index_v2.py \
+                  observation_index.pyc xobservation_index.py index.py \
+                  observation_indexes.py observation_index; do
     : > "${allowlist_fixture}/${intruder}"
     if [[ -n "$(health_unapproved_files "${allowlist_fixture}")" ]]; then
       pass "the allowlist rejects an unapproved module: ${intruder}"
@@ -764,7 +779,7 @@ HEALTHIMPORTS
       'import tools.common.immutable_store' \
       'import tools.common.immutable_store as _S' \
       'from ...tools.common.immutable_store import ImmutableStore'; do
-    for health_victim in __init__ records errors conditions freshness hysteresis ingest observations derivation outcomes; do
+    for health_victim in __init__ records errors conditions freshness hysteresis ingest observations derivation outcomes collector_registry observation_index; do
       printf '%s\n' "${health_moved_form}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -780,7 +795,7 @@ HEALTHIMPORTS
   done
   # The same for the serialiser. `yaml` is the store's alone.
   for health_moved_yaml in 'import yaml' 'import yaml as _y' 'from yaml import safe_load'; do
-    for health_victim in __init__ records errors conditions freshness hysteresis ingest operator observations derivation outcomes; do
+    for health_victim in __init__ records errors conditions freshness hysteresis ingest operator observations derivation outcomes collector_registry observation_index; do
       printf '%s\n' "${health_moved_yaml}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -804,7 +819,7 @@ HEALTHIMPORTS
       'from ..common.trusted_source import open_trusted_regular_file' \
       'from tools.common.trusted_source import TrustedSourceError' \
       'import tools.common.trusted_source as _t'; do
-    for health_victim in __init__ records errors conditions freshness hysteresis store observations derivation outcomes; do
+    for health_victim in __init__ records errors conditions freshness hysteresis store observations derivation outcomes collector_registry observation_index; do
       printf '%s\n' "${health_moved_form}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -889,7 +904,7 @@ HEALTHIMPORTS
       'exec("x=1")' \
       'import tools.common.secrets' \
       'from ..common import anything_else'; do
-    for health_victim in records store ingest observations derivation outcomes; do
+    for health_victim in records store ingest observations derivation outcomes collector_registry observation_index; do
       printf '%s\n' "${health_still_forbidden}" \
         > "${boundary_fixture}/tools/health/${health_victim}.py"
       cat "${ROOT}/tools/health/${health_victim}.py" \
@@ -986,7 +1001,7 @@ HEALTHSCANNED
   # And each pure module is checked BY NAME as well as by the scan above. A
   # scan with an exemption list can be widened; an enumeration cannot be,
   # without deleting a line that says which module stopped being checked.
-  for health_pure_module in __init__ records errors conditions freshness hysteresis outcomes; do
+  for health_pure_module in __init__ records errors conditions freshness hysteresis outcomes collector_registry observation_index; do
     if ! grep -qE 'ImmutableStore|allocate_id|/var/lib/kyri' \
          "${ROOT}/tools/health/${health_pure_module}.py" 2>/dev/null; then
       pass "tools/health/${health_pure_module}.py names no store, allocator or production root"
@@ -1304,9 +1319,19 @@ check(beat.get("absent_heartbeat_means") == "unknown-never-healthy",
 # --- Degradation: a recorded transition -------------------------------------
 deg = schemas.get("capability-degradation-event", {})
 for field in ("event_id", "subject_type", "subject_id", "from_state", "to_state",
-              "dimension", "entry_condition", "observed_at",
-              "derived_from_observation_ids", "provenance"):
+              "transition_basis", "observed_at", "derived_from_observation_ids",
+              "provenance"):
     check(field in (deg.get("required_fields") or []), f"degradation event requires {field}")
+# ENG-0006 Q-H11-1: the dimension and the condition met are required for every
+# move into or out of a finding, and those moves are representable only with a
+# hysteresis basis.
+for basis, field in (("entry-hysteresis", "dimension"),
+                     ("entry-hysteresis", "entry_condition"),
+                     ("exit-hysteresis", "dimension"),
+                     ("exit-hysteresis", "exit_condition")):
+    check(field in (deg.get("conditionally_required_fields") or [])
+          and field in deg["transition_bases"][basis]["requires"],
+          f"a degradation event under {basis} requires {field}")
 check(deg.get("describes") == "observed-history-only",
       "a degradation event describes observed history, never the future")
 check(deg.get("hysteresis") == "declared-required",

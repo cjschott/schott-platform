@@ -12,7 +12,8 @@
 #
 # Machine-generated, so identifiers are six digits.
 #
-# ARCHITECTURE ONLY. No runtime writes these records in this release.
+# ARCHITECTURE ONLY. No runtime writes these records in this release. The
+# record model validates them (Q-H11-1); the writer is H11's, not implemented.
 #
 # Governed by: docs/decisions/ADR-0013-capability-health-plane.md
 
@@ -51,20 +52,33 @@ required_fields:
   - subject_id
   - from_state
   - to_state
-  # Which dimension moved. A transition with no dimension cannot be
-  # investigated.
-  - dimension
-  # The declared condition that was satisfied, quoted from the envelope, so the
-  # event stays readable after the envelope is superseded.
-  - entry_condition
+  # Why this move is recordable, and so which evidence it must carry. See
+  # `transition_bases`. Amended 2026-12-26 (ruling on Q-H11-1).
+  - transition_basis
   - observed_at
   - derived_from_observation_ids
   - provenance
-  # THE HYSTERESIS PROOF. A transition that cannot show its hysteresis was
-  # satisfied is not recordable, so every parameter has a matching OBSERVED
-  # value beside it and an operator can recompute the verdict from this record
-  # and the cited observations without access to the evaluator. These were
-  # optional, which left an unprovable transition writable.
+
+# Required or forbidden by `transition_basis`, never merely optional: a field a
+# basis forbids would be a claim nobody made, and one it requires and omits
+# would be an unprovable transition.
+conditionally_required_fields:
+  # Which dimension moved. A transition into or out of a finding with no
+  # dimension cannot be investigated.
+  - dimension
+  # The declared condition that was satisfied, quoted from the envelope, so the
+  # event stays readable after the envelope is superseded: the entry condition
+  # for `entry-hysteresis`, the exit condition for `exit-hysteresis`.
+  - entry_condition
+  - exit_condition
+  # Written. Required for `evidence-insufficient`, which has no proof to show
+  # and must say what the evidence lacked.
+  - reason
+  # THE HYSTERESIS PROOF. A transition into or out of a finding that cannot
+  # show its hysteresis was satisfied is not recordable, so every parameter has
+  # a matching OBSERVED value beside it and an operator can recompute the
+  # verdict from this record and the cited observations without access to the
+  # evaluator. Required for both hysteresis bases, forbidden for the others.
   - hysteresis
   - hysteresis_satisfied_over_seconds
   - hysteresis_first_observation_id
@@ -73,9 +87,44 @@ required_fields:
   - hysteresis_observed_max_gap_seconds
 
 optional_fields:
-  - exit_condition
   - envelope_id
   - notes
+
+# ENG-0006 Q-H11-1 (2026-12-26). Every transition names its basis. A move out
+# of a finding is representable ONLY as `exit-hysteresis`, so evidence loss can
+# never be recorded as a cleared finding and can never indirectly restore
+# eligibility; this is the H15/H16 invariant, enforced on the transition record
+# as well as on the state. `withheld` has no producer and appears in no basis.
+transition_bases:
+  entry-hysteresis:
+    from_states: [unknown, unmonitored, insufficient-policy, healthy, degraded]
+    to_states: [degraded, unavailable]
+    requires: [dimension, entry_condition, hysteresis-proof]
+    citations: non-empty
+  exit-hysteresis:
+    from_states: [degraded, unavailable]
+    to_states: [healthy, unknown, insufficient-policy, degraded]
+    requires: [dimension, exit_condition, hysteresis-proof]
+    citations: non-empty
+  current-evidence:
+    from_states: [unknown, unmonitored, insufficient-policy]
+    to_states: [healthy]
+    forbids: [dimension, entry_condition, exit_condition, hysteresis-proof]
+    citations: non-empty-the-clear-observations
+  evidence-insufficient:
+    from_states: [healthy, unknown, unmonitored, insufficient-policy]
+    to_states: [unknown, unmonitored, insufficient-policy]
+    requires: [reason]
+    forbids: [dimension, entry_condition, exit_condition, hysteresis-proof]
+    citations: may-be-empty
+hysteresis_proof_fields:
+  - hysteresis
+  - hysteresis_satisfied_over_seconds
+  - hysteresis_first_observation_id
+  - hysteresis_last_observation_id
+  - hysteresis_sample_count
+  - hysteresis_observed_max_gap_seconds
+proof_substitution: forbidden
 
 # ADR-0019. Structured, matching the envelope: the condition is quoted as the
 # structured value so the event stays readable after the envelope is superseded.
@@ -85,6 +134,8 @@ condition_form: structured
 # violation, and a gap resets the interval regardless of why it exists. A
 # monitoring outage therefore cannot manufacture a transition.
 hysteresis_continuity: declared-required
+# For the two hysteresis bases. A move between non-findings carries no proof
+# and is not "unprovable": it is a different basis.
 unprovable_transition: refuse
 
 # A transition cites observations and states; its subject must equal theirs.
@@ -130,6 +181,11 @@ enums:
     - degraded
     - unavailable
     - withheld
+  transition_basis:
+    - entry-hysteresis
+    - exit-hysteresis
+    - current-evidence
+    - evidence-insufficient
 
 forbidden_fields:
   - predicted_failure

@@ -20,9 +20,13 @@ satisfied, and never turns missing, stale or insufficient evidence into
 `clear`.
 
 **Worst dimension wins, with a finding carried until it is disproved**
-(rulings on Q-H10-1 and Q-H10-3):
+(rulings on Q-H10-1, Q-H10-3 and Q-H10-5):
 
-  * A violating dimension makes the subject `degraded`.
+  * A violating dimension is a finding, and the state it supports is the
+    dimension's declared finding state: `unavailable` for `availability` and
+    `transport-health` when every observation establishing the violation came
+    from a collector other than the subject, and `degraded` otherwise. The
+    subject takes the worst of its findings.
   * A prior `degraded` or `unavailable` finding is retained, per dimension,
     until that dimension's EXIT condition satisfies its hysteresis. Evidence
     loss is not recovery: a retained finding is never cleared by a move into
@@ -39,9 +43,10 @@ satisfied, and never turns missing, stale or insufficient evidence into
   * No envelope is `unmonitored`. An envelope declaring only subject-reported
     dimensions is `insufficient-policy`.
 
-Derivation never emits `withheld` (D1) and never newly derives `unavailable`:
-which dimensions establish "not responding" is not yet ruled, and the
-conservative reading is the one that subtracts nothing.
+Derivation never emits `withheld` (D1). Missing or stale evidence never
+establishes `unavailable`: only an established violation of a dimension mapped
+to it does, and no liveness policy that would let silence establish it is
+authorised.
 
 **An evaluation that ran and found nothing is recorded** (ruling on Q-H10-2):
 an inert state may cite no observation, and every other state cites at least
@@ -79,7 +84,30 @@ _EVAL = "state-derivation"
 _STATE_SECTION = "state"
 
 STANDINGS = ("clear", "unknown", "violation-not-established", "violating")
+# Least severe first.
 FINDING_STATES = ("degraded", "unavailable")
+# ENG-0006 Q-H10-5. The state an ESTABLISHED violation of each dimension
+# supports, mirroring CHSTATE's `finding_state_by_dimension`. Total over the
+# record model's dimensions, so a new dimension cannot arrive without a ruling.
+# Performance, resource and execution-failure dimensions support `degraded`.
+# Only a violation that proves unreachability supports `unavailable`, and only
+# on evidence from a collector other than the subject: a subject that reports
+# its own unreachability has, by reporting, been reached.
+FINDING_STATE_BY_DIMENSION = {
+    "availability": "unavailable",
+    "transport-health": "unavailable",
+    "heartbeat-freshness": "degraded",
+    "latency": "degraded",
+    "queue-depth": "degraded",
+    "success-count": "degraded",
+    "failure-count": "degraded",
+    "cpu-utilization": "degraded",
+    "memory-utilization": "degraded",
+    "gpu-utilization": "degraded",
+    "vram-utilization": "degraded",
+    "storage-pressure": "degraded",
+    "collector-freshness": "degraded",
+}
 # A subject's own liveness claim. It may support bounded liveness and never,
 # alone, `healthy` (ADR-0013, "A subject cannot establish its own health").
 SUBJECT_REPORTED_DIMENSIONS = ("heartbeat-freshness",)
@@ -199,8 +227,9 @@ def _dimension(name: str, entry: Mapping[str, Any], observations: tuple,
                           False)
     hysteresis = evaluate_hysteresis(
         dimension=name, unit=entry["unit"], condition=entry["entry_condition"],
-        hysteresis=entry["hysteresis"], freshness_policy_seconds=policy,
-        observations=observations, evaluated_at=instant)
+        aggregation=entry["aggregation"], hysteresis=entry["hysteresis"],
+        freshness_policy_seconds=policy, observations=observations,
+        evaluated_at=instant)
     if hysteresis.outcome == "satisfied":
         interval = tuple(hysteresis.proof.derived_from_observation_ids)
         return _Dimension(name, "violating", None,
@@ -211,23 +240,50 @@ def _dimension(name: str, entry: Mapping[str, Any], observations: tuple,
                       cited, freshness, False, False)
 
 
-def _prior_findings(prior: HealthRecord | None,
-                    declared: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
-    """Each dimension a prior finding rests on, with the observations it cited.
+def _prior_findings(prior: HealthRecord | None, declared: tuple[str, ...]
+                    ) -> dict[str, tuple[tuple[str, ...], str]]:
+    """Each dimension a prior finding rests on: what it cited, and its state.
 
     A prior state that does not say which dimensions its finding rests on is
     read as resting on every declared dimension, so each must prove its exit.
+    A finding that does not name its own state carries the prior's: a retained
+    finding is never eased by being read under a later mapping.
     """
     if prior is None or prior.state not in FINDING_STATES:
         return {}
     results = getattr(prior, "dimension_results", None)
     if isinstance(results, Mapping):
-        found = {name: tuple(entry.get("finding_observation_ids") or ())
-                 for name, entry in results.items()
-                 if isinstance(entry, Mapping) and entry.get("finding")}
+        found = {}
+        for name, entry in results.items():
+            if isinstance(entry, Mapping) and entry.get("finding"):
+                state = entry.get("finding_state")
+                found[name] = (tuple(entry.get("finding_observation_ids") or ()),
+                               state if state in FINDING_STATES else prior.state)
         if found:
+            # A prior whose findings do not account for its own state does
+            # not explain itself; every finding it names then carries that
+            # state, so nothing is eased by the inconsistency.
+            if prior.state not in {state for _, state in found.values()}:
+                found = {name: (cited, prior.state)
+                         for name, (cited, _) in found.items()}
             return found
-    return {name: tuple(prior.derived_from_observation_ids) for name in declared}
+    return {name: (tuple(prior.derived_from_observation_ids), prior.state)
+            for name in declared}
+
+
+def _established_state(name: str, cited: tuple[str, ...], observations: tuple,
+                       subject_id: str) -> str:
+    """The state an established violation of `name` supports (Q-H10-5)."""
+    state = FINDING_STATE_BY_DIMENSION[name]
+    if state == "unavailable":
+        by_id = {o.observation_id: o for o in observations}
+        if any(by_id[i].collector_id == subject_id for i in cited):
+            return "degraded"
+    return state
+
+
+def _worse(first: str, second: str) -> bool:
+    return FINDING_STATES.index(first) > FINDING_STATES.index(second)
 
 
 def _exit_proven(name: str, entry: Mapping[str, Any], observations: tuple,
@@ -235,7 +291,7 @@ def _exit_proven(name: str, entry: Mapping[str, Any], observations: tuple,
     """`exit-proven`, or why the exit is not proven."""
     result = evaluate_hysteresis(
         dimension=name, unit=entry["unit"], condition=entry["exit_condition"],
-        hysteresis=entry["hysteresis"],
+        aggregation=entry["aggregation"], hysteresis=entry["hysteresis"],
         freshness_policy_seconds=entry["freshness_policy_seconds"],
         observations=observations, evaluated_at=instant)
     if result.outcome == "satisfied":
@@ -292,39 +348,41 @@ def derive_state(*, subject_type: Any, subject_id: Any, envelope: Any,
                   for name in declared}
 
     # Findings: established now, or carried from the prior state until their
-    # exit is proven.
-    findings: dict[str, tuple[str, str | None, tuple[str, ...]]] = {}
+    # exit is proven. A dimension holding both keeps the worse: a finding that
+    # has not been disproved is never eased by a milder one established now.
+    findings: dict[str, tuple[str, str | None, tuple[str, ...], str]] = {}
     recoveries: dict[str, str] = {}
     for name, dimension in dimensions.items():
         if dimension.standing == "violating":
-            findings[name] = ("established", None, dimension.observation_ids)
+            findings[name] = ("established", None, dimension.observation_ids,
+                              _established_state(name, dimension.observation_ids,
+                                                 observations, subject_id))
     prior_findings = _prior_findings(prior, declared)
-    for name, cited in sorted(prior_findings.items()):
-        if name in findings:
-            continue
+    for name, (cited, held) in sorted(prior_findings.items()):
         outcome = ("exit-not-declared" if name not in dimensions else
                    _exit_proven(name, envelope.dimensions[name], observations,
                                 instant))
         recoveries[name] = outcome
-        if outcome != "exit-proven":
-            findings[name] = ("retained", prior.state_id, cited)
+        if outcome == "exit-proven":
+            continue
+        if name not in findings or _worse(held, findings[name][3]):
+            findings[name] = ("retained", prior.state_id, cited, held)
 
     clear = [d for d in dimensions.values() if d.standing == "clear"]
     open_ = [d for d in dimensions.values() if d.standing != "clear"]
     review = any(d.review for d in dimensions.values())
     if findings:
-        # A prior `unavailable` stands while any dimension it rests on is
-        # still a finding, whether retained or violating again: moving it to
-        # `degraded` would restore eligibility nothing has proved.
-        continuing = prior is not None and prior.state == "unavailable" and \
-            any(name in findings for name in prior_findings)
-        state = "unavailable" if continuing else "degraded"
+        # The worst finding wins. A retained `unavailable` stands until its
+        # own exit is proven, so evidence loss never restores eligibility.
+        state = max((held for _, _, _, held in findings.values()),
+                    key=FINDING_STATES.index)
         parts = []
-        for name, (basis, origin, _) in sorted(findings.items()):
+        for name, (basis, origin, _, held) in sorted(findings.items()):
             if basis == "established":
-                parts.append(f"{name}: entry condition violated, hysteresis satisfied")
+                parts.append(f"{name}: entry condition violated, hysteresis "
+                             f"satisfied ({held})")
             else:
-                parts.append(f"{name}: finding of {origin} retained "
+                parts.append(f"{name}: {held} finding of {origin} retained "
                              f"({recoveries[name]}); evidence loss is not recovery")
         reason = f"{state}: " + "; ".join(parts)
     elif envelope is None:
@@ -357,23 +415,26 @@ def derive_state(*, subject_type: Any, subject_id: Any, envelope: Any,
     results: dict[str, Any] = {}
     for name in declared:
         dimension = dimensions[name]
-        basis, origin, finding_cited = findings.get(name, (None, None, ()))
+        basis, origin, finding_cited, held = findings.get(name,
+                                                          (None, None, (), None))
         results[name] = {
             "standing": dimension.standing,
             "reason": dimension.reason,
             "observation_ids": list(dimension.observation_ids),
             "freshness": dimension.freshness,
             "finding": basis,
+            "finding_state": held,
             "finding_state_id": origin,
             "finding_observation_ids": list(finding_cited),
             "recovery": recoveries.get(name),
         }
-    for name, (basis, origin, finding_cited) in sorted(findings.items()):
+    for name, (basis, origin, finding_cited, held) in sorted(findings.items()):
         if name not in results:
             results[name] = {
                 "standing": "unknown", "reason": "dimension-not-declared",
                 "observation_ids": [], "freshness": "unknown",
-                "finding": basis, "finding_state_id": origin,
+                "finding": basis, "finding_state": held,
+                "finding_state_id": origin,
                 "finding_observation_ids": list(finding_cited),
                 "recovery": recoveries.get(name),
             }

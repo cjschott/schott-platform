@@ -160,11 +160,14 @@ MODEL_BEFORE="$(find platform-model -type f -exec sha256sum {} + 2>/dev/null \
 #
 # ENG-0006-H10 and H13 added two, both run in both modes: the Health state
 # derivation suite and the execution-outcome collection suite (fixture-only).
+#
+# The H10/H13 completion added one, run in both modes: the observation index
+# suite (TD-1).
 if (( QUICK == 1 )); then
-  TOTAL_STEPS=156
+  TOTAL_STEPS=157
   printf '── Validation (quick mode) — %s\n' "${STARTED_AT}"
 else
-  TOTAL_STEPS=181
+  TOTAL_STEPS=182
   printf '── Validation (full) — %s\n' "${STARTED_AT}"
 fi
 
@@ -1145,6 +1148,10 @@ run "Health state derivation" bash tests/test-health-derivation.sh
 # Capability and Health stores, including the two stages joined by a pipe; no
 # production path, no network, a few seconds, so it runs in quick mode too.
 run "Health execution-outcome collection" bash tests/test-health-collection.sh
+# ENG-0006 TD-1. The rebuildable observation index against fixture stores,
+# including killed writers and concurrent ingestion; no production path, no
+# network, a few seconds, so it runs in quick mode too.
+run "Health observation index" bash tests/test-health-observation-index.sh
 # ENG-0006-H18. The operator commands and the three installed helpers, driven
 # against fixture approval directories, stores and a fixture "installed"
 # library; the approval prompt runs on a real pseudo-terminal. No production

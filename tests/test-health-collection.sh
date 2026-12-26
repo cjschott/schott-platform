@@ -11,6 +11,11 @@ set -Eeuo pipefail
 #
 #   Q-H8-1   source_fingerprint is sha256 over the complete CRES under
 #            kyri-strict-canonical-json/v1, with nothing coerced
+#   Q-H13-2  the preimage kyri-cres-fingerprint/v1: recorded_at, and only it,
+#            has one typed rendering; tested on records the Capability
+#            writer itself produced
+#   Q-H13-3  Health's own closed collector registry
+#   Q-H13-4  a completion without an admitted result is never a success
 #   Q-H13-1  one observation per qualifying CRES, valued "1"; refused,
 #            cancelled and non-instance failures never count; re-collection
 #            is idempotent; no failure observation is not health
@@ -45,8 +50,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
@@ -105,9 +111,12 @@ def cinv(number, instance="CINST-000007"):
     return record
 
 
+# `recorded_at` is the Capability writer's type: an offset-aware datetime.
+RECORDED = datetime(2026, 12, 21, 10, 0, 5, tzinfo=timezone.utc)
+
+
 def cres(number, outcome_class, *, invocation=None, reason=None,
-         ended_at="2026-12-21T10:00:00.123456789Z",
-         recorded_at="2026-12-21T10:00:05+00:00"):
+         ended_at="2026-12-21T10:00:00.123456789Z", recorded_at=RECORDED):
     return {
         "capability_result_id": f"CRES-{number:06d}",
         "invocation_record_id": invocation or f"CINV-{number:06d}",
@@ -135,8 +144,13 @@ def populate(store, results, *, instance="CINST-000007"):
 
 
 def expected_fingerprint(store, identifier):
-    # Independently: the record as the store reads it, canonical bytes, sha256.
+    # Independently, from ADR-0013's declaration of kyri-cres-fingerprint/v1:
+    # the record as the store reads it, recorded_at as its UTC instant with six
+    # fractional digits and a Z, canonical bytes, sha256.
     record = store.read_record(CR.RESULT_KIND, identifier)
+    instant = record["recorded_at"].astimezone(timezone.utc)
+    record["recorded_at"] = (f"{instant:%Y-%m-%dT%H:%M:%S}."
+                             f"{instant.microsecond:06d}Z")
     return "sha256:" + hashlib.sha256(canonical_json.serialise(record)).hexdigest()
 
 
@@ -187,8 +201,8 @@ check(OC.PRODUCTION_COLLECTORS == frozenset({"capability-outcome"}),
       "the compiled collector set is exactly capability-outcome")
 registered = set(build_default_registry().ids())
 check(OC.COLLECTOR_ID not in registered,
-      "capability-outcome is NOT yet in tools.collectors' default registry "
-      "(an open Observation-plane registration, reported for review)")
+      "capability-outcome is not in tools.collectors' registry: Health's own "
+      "registry governs it (Q-H13-3), and no Observation-plane plugin was added")
 
 import yaml  # noqa: E402
 CHOBS = yaml.safe_load((root / "platform-model/schemas/"
@@ -202,6 +216,102 @@ check(CHOBS["execution_outcome_collector"] == "capability-outcome"
       "the CHOBS schema declares the Q-H13-1 emission and the ended_at rule")
 check(OC.COLLECTOR_ID == CHOBS["execution_outcome_collector"],
       "the compiled collector identity is the schema's")
+
+print("--- Q-H13-3: Health's own closed collector registry ---")
+from dataclasses import FrozenInstanceError  # noqa: E402
+from tools.health import collector_registry as REG  # noqa: E402
+from tools.health import observations as HO  # noqa: E402
+check(set(REG.COLLECTORS) == {"capability-outcome"}
+      and REG.registered_collectors() == frozenset({"capability-outcome"}),
+      "the registry holds exactly the reviewed collector")
+check(OC.PRODUCTION_COLLECTORS == REG.registered_collectors()
+      and OC.DECLARATION is REG.COLLECTORS["capability-outcome"],
+      "stage 2's compiled set and identity are the registry's")
+declaration = REG.COLLECTORS["capability-outcome"]
+check(declaration.collection_path == OC.__name__,
+      "the declaration names stage 2 as the one path that writes this identity")
+check(declaration.source == CR.RESULT_KIND
+      and declaration.fingerprint_preimage == S1.FINGERPRINT_PREIMAGE
+      == CHOBS["execution_outcome_fingerprint_preimage"],
+      "the declaration names its source and the versioned preimage the schema declares")
+check({d for d, _ in OC.ATTRIBUTION.values() if d} == set(declaration.dimensions)
+      and set(declaration.subject_types) == {"capability-instance"},
+      "attribution emits exactly the declared dimensions, about the declared subject")
+for identifier, entry in REG.COLLECTORS.items():
+    check(entry.collector_id == identifier
+          and HO.COLLECTOR_ID_PATTERN.fullmatch(identifier) is not None
+          and set(entry.dimensions) <= set(H.DIMENSIONS)
+          and set(entry.subject_types) <= set(H.SUBJECT_TYPES),
+          f"{identifier}: well-formed, in the identifier grammar, within the record model")
+try:
+    REG.COLLECTORS["forged"] = declaration
+    check(False, "the registry cannot be extended at runtime")
+except TypeError:
+    check("forged" not in REG.COLLECTORS, "the registry cannot be extended at runtime")
+try:
+    declaration.dimensions = ("availability",)
+    check(False, "a declaration cannot be edited")
+except FrozenInstanceError:
+    check(declaration.dimensions == ("success-count", "failure-count"),
+          "a declaration cannot be edited")
+check(CHOBS["collector_registry_module"] == "tools/health/collector_registry.py"
+      and CHOBS["collector_registry_extensible_at_runtime"] is False
+      and CHOBS["collector_identity_from"] == "declared-collection-path",
+      "the CHOBS schema declares the Health registry and how identity is established")
+registry_tree = ast.parse((root / "tools/health/collector_registry.py").read_text())
+registry_imports = set()
+for node in ast.walk(registry_tree):
+    if isinstance(node, ast.Import):
+        registry_imports.update(alias.name for alias in node.names)
+    elif isinstance(node, ast.ImportFrom):
+        registry_imports.add(node.module)
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        check(node.func.id not in ("open", "eval", "exec", "__import__", "getattr",
+                                   "setattr"),
+              f"the registry calls no {node.func.id}()")
+check(registry_imports <= {"__future__", "dataclasses", "types", "typing"},
+      "the registry imports only the standard library and reads nothing")
+registry_source = (root / "tools/health/collector_registry.py").read_text()
+for banned in ("os.environ", "getenv", "sys.argv", "Path(", "yaml", "json",
+               "read_text", "tools.collectors"):
+    check(banned not in registry_source.split('"""', 2)[-1],
+          f"the registry's code names no {banned!r}")
+# A submitter's input carries no collector, and the set handed to ingestion
+# is the compiled one whatever the input says.
+seen_sets = []
+_real_ingest = OC.ingest_observation
+
+
+def _spy(store, payload, *, registered_collectors):
+    seen_sets.append((payload["collector_id"], registered_collectors))
+    return _real_ingest(store, payload, registered_collectors=registered_collectors)
+
+
+OC.ingest_observation = _spy
+try:
+    spy_cap = capability_store()
+    populate(spy_cap, [cres(1, "completed")])
+    claimed = dict(stage1(spy_cap)[0])
+    OC.collect_outcomes(health_store(), lines_of([claimed]))
+    for forged in (dict(claimed, collector_id="capability-outcome"),
+                   dict(claimed, collector_id="git-repository"),
+                   dict(claimed, registered_collectors=["anything"])):
+        check(OC.collect_outcomes(health_store(), lines_of([forged])).results[0].reason
+              == "fact-malformed",
+              f"a fact naming {sorted(set(forged) - set(claimed))} is refused, "
+              "even with a registered identifier")
+finally:
+    OC.ingest_observation = _real_ingest
+check(seen_sets == [("capability-outcome", frozenset({"capability-outcome"}))],
+      "ingestion received only the compiled identity and the compiled set")
+direct = HO.ingest_observation(health_store(), {
+    "subject_type": "capability-instance", "subject_id": "CINST-000007",
+    "dimension": "success-count", "measured_value": "1", "unit": "count",
+    "observed_at": "2026-12-21T10:00:00Z", "collector_id": "capability-outcome",
+    "source_fingerprint": "sha256:" + "a" * 64, "collection_status": "collected",
+    "provenance": {"class": "observed"}}, registered_collectors=frozenset({"other"}))
+check(direct.reason == "collector-not-registered",
+      "naming a registered identifier through any other set is refused at ingestion")
 
 print("--- ADR-0013's attribution table is the oracle ---")
 adr = (root / "docs/decisions/ADR-0013-capability-health-plane.md").read_text()
@@ -233,7 +343,7 @@ check([f["capability_result_id"] for f in facts] == ["CRES-000001", "CRES-000002
 first = facts[0]
 check(first == {"kind": "outcome", "capability_result_id": "CRES-000001",
                 "invocation_record_id": "CINV-000001", "instance_id": "CINST-000007",
-                "outcome_class": "completed", "reason": None,
+                "outcome_class": "completed", "reason": None, "result_admitted": True,
                 "ended_at": "2026-12-21T10:00:00.123456789Z",
                 "source_fingerprint": expected_fingerprint(cap, "CRES-000001")},
       "a fact copies the CRES and CINV values and fingerprints the whole CRES")
@@ -242,24 +352,161 @@ check(len({f["source_fingerprint"] for f in facts}) == 4
       "distinct results have distinct fingerprints in the declared form")
 check(stage1(cap) == facts, "stage 1 is deterministic")
 
-# A real runtime CRES: `_result_body` writes `recorded_at` as a datetime, which
-# YAML stores as a timestamp and reads back as a datetime. Canonical JSON cannot
-# represent it, and it is refused rather than stringified (the conflict
-# returned for review).
-from tools.capability.evidence import _result_body  # noqa: E402
-cap2 = capability_store()
-put(cap2, CR.INVOCATION_KIND, cinv(1))
-put(cap2, CR.RESULT_KIND, _result_body(
-    "CRES-000001", invocation_record_id="CINV-000001", reason=None,
-    recorded_at=datetime(2026, 12, 21, 10, 0, 5, tzinfo=timezone.utc), actor="operator",
-    outcome_class="completed", result_digest="sha256:" + "3" * 64,
-    started_at="2026-12-21T09:59:00Z", ended_at="2026-12-21T10:00:00Z",
-    outcome="completed"))
-check(isinstance(cap2.read_record(CR.RESULT_KIND, "CRES-000001")["recorded_at"], datetime),
-      "the runtime's own writer stores recorded_at as a YAML timestamp")
-check(stage1(cap2) == [{"kind": "refusal", "capability_result_id": "CRES-000001",
-                        "code": "source-not-canonical"}],
-      "a CRES holding a value canonical JSON cannot represent is refused, not coerced")
+print("--- Q-H13-2: records written by the Capability writer itself ---")
+from tools.capability import evidence as CE  # noqa: E402
+from tools.capability.execution.adapter import AdapterOutcome  # noqa: E402
+
+DOCKER_STARTED = "2026-12-21T09:59:00.123456789Z"   # the supervision wire's form
+DOCKER_FINISHED = "2026-12-21T10:00:00.987654321Z"
+
+
+def runtime_invocation(store, number, *, refused=False,
+                       requested_at=datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)):
+    """A CINV (and, refused, its CRES) written by `evidence.record_invocation`."""
+    evidence = SimpleNamespace(
+        supported=not refused, reason="trust-refused" if refused else None,
+        selection_id="CSEL-000001", instance_id="CINST-000007",
+        capability_package_id="CPKG-0001", contract_id="CCON-0001",
+        capability_id="CAP-0001", operation="summarise", effect_class="read-only")
+    staged = SimpleNamespace(supported=True, reason=None,
+                             package_tree_sha256="sha256:" + "d" * 64,
+                             staged_path="/staged/package")
+    return CE.record_invocation(
+        store, invocation_id=f"inv-{number}", binding_digest="sha256:" + "b" * 64,
+        payload_digest="sha256:" + "c" * 64, evidence=evidence, staged=staged,
+        actor="operator", request_id=f"req-{number}", requested_at=requested_at)
+
+
+def runtime_result(store, number, outcome_class, *, admitted,
+                   recorded_at=datetime(2026, 12, 21, 10, 0, 5,
+                                        tzinfo=timezone(timedelta(hours=-6))),
+                   finished_at=DOCKER_FINISHED):
+    """A CRES written by `evidence.record_terminal_result`, as the coordinator
+    calls it, after a CINV written by `record_invocation`."""
+    invocation = runtime_invocation(store, number)
+    terminal = SimpleNamespace(outcome_class=outcome_class, started_at=DOCKER_STARTED,
+                               finished_at=finished_at, classification=None)
+    outcome = AdapterOutcome(
+        cinv=invocation.invocation_record_id, container_id="c" * 64,
+        outcome_class=outcome_class, classification=None, terminal=terminal,
+        result=None, output=None, started_proven=True, succeeded=admitted)
+    return CE.record_terminal_result(
+        store, invocation_record_id=invocation.invocation_record_id, outcome=outcome,
+        result_digest="sha256:" + "a" * 64 if admitted else None,
+        result_artifact_reference=None, actor="operator",
+        invocation_id=f"inv-{number}", recorded_at=recorded_at).result_record_id
+
+
+real = capability_store()
+written = [runtime_result(real, 1, "completed", admitted=True),
+           runtime_result(real, 2, "completed", admitted=False),
+           runtime_result(real, 3, "provider-error", admitted=False),
+           runtime_result(real, 4, "timeout", admitted=False),
+           runtime_invocation(real, 5, refused=True).result_record_id]
+stored_cres = real.read_record(CR.RESULT_KIND, written[0])
+check(type(stored_cres["recorded_at"]) is datetime
+      and stored_cres["recorded_at"].utcoffset() == timedelta(hours=-6),
+      "the writer stores recorded_at as an offset-aware YAML timestamp, offset kept")
+check(isinstance(stored_cres["ended_at"], str),
+      "and ended_at as the supervision wire's string, which needs no rendering")
+real_facts = stage1(real)
+check([f["kind"] for f in real_facts] == ["outcome"] * 5,
+      "stage 1 reads every runtime-written CRES (none refused)")
+check(all(f["source_fingerprint"] == expected_fingerprint(real, f["capability_result_id"])
+          for f in real_facts),
+      "each fingerprint is the independently computed kyri-cres-fingerprint/v1 digest")
+check(S1.FINGERPRINT_PREIMAGE == "kyri-cres-fingerprint/v1",
+      "the preimage is named and versioned")
+check([(f["outcome_class"], f["result_admitted"]) for f in real_facts]
+      == [("completed", True), ("completed", False), ("provider-error", False),
+          ("timeout", False), ("refused", False)],
+      "result_admitted is true only where the writer recorded an admitted result")
+real_health = health_store()
+real_report = OC.collect_outcomes(real_health, lines_of(real_facts))
+check([(r.status, r.reason, r.source_reason) for r in real_report.results]
+      == [("accepted", None, None),
+          ("not-counted", "completed-without-admitted-result", "result-missing"),
+          ("accepted", None, None), ("not-counted", "ambiguous", None),
+          ("not-counted", "platform-governed", None)],
+      "stage 2 processes representative runtime-written records end to end")
+check(sorted(o.dimension for o in observations(real_health))
+      == ["failure-count", "success-count"],
+      "one success and one failure observation, nothing for the rest")
+check(OC.collect_outcomes(real_health, lines_of(stage1(real))).count("replayed") == 2,
+      "re-collecting runtime-written records replays")
+
+print("--- Q-H13-2: identity of equivalent recorded_at representations ---")
+base = cres(1, "completed")
+
+
+def fingerprint_of(record):
+    preimage = S1.fingerprint_preimage(record)
+    return preimage if isinstance(preimage, str) else \
+        "sha256:" + hashlib.sha256(preimage).hexdigest()
+
+
+same_instant = [RECORDED, RECORDED.astimezone(timezone(timedelta(hours=-6))),
+                RECORDED.astimezone(timezone(timedelta(hours=5, minutes=30))),
+                datetime(2026, 12, 21, 10, 0, 5, 0, tzinfo=timezone.utc)]
+check(len({fingerprint_of(dict(base, recorded_at=v)) for v in same_instant}) == 1,
+      "one instant in any offset has one fingerprint")
+check(S1.fingerprint_preimage(dict(base, recorded_at=same_instant[1]))
+      .decode().count('"recorded_at":"2026-12-21T10:00:05.000000Z"') == 1,
+      "rendered in UTC with six fractional digits and a Z")
+for later in (RECORDED + timedelta(microseconds=1), RECORDED + timedelta(seconds=1)):
+    check(fingerprint_of(dict(base, recorded_at=later)) != fingerprint_of(base),
+          f"a different instant ({later - RECORDED}) has a different fingerprint")
+# The same instant spelled three ways in the stored YAML, as written by hand.
+spellings = {}
+for spelling in ("2026-12-21 10:00:05+00:00", "2026-12-21T04:00:05-06:00",
+                 "2026-12-21t10:00:05.000000Z"):
+    texts = capability_store()
+    populate(texts, [base])
+    path = texts.path_for(CR.RESULT_KIND, "CRES-000001")
+    edited = re.sub(r"^recorded_at: .*$", f"recorded_at: {spelling}",
+                    path.read_text(), flags=re.M)
+    path.unlink()
+    path.write_text(edited)
+    spellings[spelling] = stage1(texts)[0]["source_fingerprint"]
+check(len(set(spellings.values())) == 1,
+      "three YAML spellings of one instant share one fingerprint")
+for label, value in (("an RFC 3339 string", "2026-12-21T10:00:05Z"),
+                     ("a date", date(2026, 12, 21)),
+                     ("a naive datetime", datetime(2026, 12, 21, 10, 0, 5)),
+                     ("null", None), ("an integer", 1766311205)):
+    check(S1.fingerprint_preimage(dict(base, recorded_at=value)) == "recorded-at-invalid",
+          f"recorded_at as {label} is refused, never rendered")
+class Stamp(datetime):
+    """A datetime subclass: not the writer's type."""
+
+
+check(S1.fingerprint_preimage(dict(base, recorded_at=Stamp(2026, 12, 21, 10, 0, 5,
+                                                           tzinfo=timezone.utc)))
+      == "recorded-at-invalid", "a datetime subclass is not the writer's type: refused")
+check(S1.fingerprint_preimage(dict(base, ended_at=datetime(2026, 12, 21, tzinfo=timezone.utc)))
+      == "source-not-canonical",
+      "a datetime anywhere else is refused: only recorded_at has a rendering")
+check(S1.fingerprint_preimage(dict(base, evidence={"actor": "operator", "weight": 1.5}))
+      == "source-not-canonical", "a float is refused, never stringified")
+contract_style = capability_store()
+runtime_result(contract_style, 1, "completed", admitted=True,
+               finished_at=datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc))
+check(stage1(contract_style) == [{"kind": "refusal", "capability_result_id": "CRES-000001",
+                                  "code": "source-not-canonical"}],
+      "a writer-produced CRES whose ended_at is a datetime is refused, not coerced")
+naive = capability_store()
+populate(naive, [dict(base, recorded_at=datetime(2026, 12, 21, 10, 0, 5))])
+check(stage1(naive) == [{"kind": "refusal", "capability_result_id": "CRES-000001",
+                         "code": "recorded-at-invalid"}],
+      "a stored CRES with a naive recorded_at is a named refusal")
+from tools.capability.evidence import _digest_shaped  # noqa: E402
+for sample in ("sha256:" + "a" * 64, "sha256:" + "A" * 64, "sha256:" + "a" * 63,
+               "sha256:" + "a" * 64 + "\n", "sha1:" + "a" * 64, "", None, 7):
+    check(_digest_shaped(sample) == (isinstance(sample, str)
+                                     and S1.RESULT_DIGEST.fullmatch(sample) is not None),
+          f"stage 1 reads a result digest as the writer does: {sample!r}")
+check(OC.TERMINAL_REASONS == CR.TERMINAL_REASONS,
+      "stage 2 knows exactly the writer's terminal reasons")
 
 cap3 = capability_store()
 populate(cap3, [cres(1, "completed")])
@@ -310,7 +557,11 @@ results = [cres(1, "completed"), cres(2, "provider-error"),
            cres(4, "cancelled", reason="cancelled"), cres(5, "adapter-error", reason="adapter-error"),
            cres(6, "serialisation-failure", reason="serialisation-failure"),
            cres(7, "timeout", reason="timeout"), cres(8, "interrupted", reason="interrupted"),
-           cres(9, "completed", reason="result-missing")]
+           cres(9, "completed", reason="result-missing"),
+           dict(cres(10, "completed"), result_digest=None),
+           dict(cres(11, "completed"), reason="result-missing"),
+           dict(cres(12, "completed"), result_digest="sha256:abc"),
+           cres(13, "completed", reason="something-else")]
 populate(cap, results)
 health = health_store()
 report = OC.collect_outcomes(health, lines_of(stage1(cap)))
@@ -328,6 +579,21 @@ for number, why in ((3, "platform-governed"),
     check(result.status == "not-counted" and result.reason == why
           and result.observation_id is None,
           f"{results[number - 1]['outcome_class']} is not counted ({why})")
+# Q-H13-4. Success needs completed, an admitted result and no reason. Nothing in
+# the execution contract attributes a missing result to the instance, so a
+# completion without one is neutral, with the CRES reason inspectable beside it.
+for number, label, source_reason in (
+        (9, "result-missing", "result-missing"),
+        (10, "no digest and no reason", None),
+        (11, "a digest beside a reason", "result-missing"),
+        (12, "a malformed digest", None),
+        (13, "an unrecognised reason", "unrecognised")):
+    result = by_id[f"CRES-{number:06d}"]
+    check(result.status == "not-counted"
+          and result.reason == "completed-without-admitted-result"
+          and result.source_reason == source_reason,
+          f"a completion with {label} is never a success, and never a failure "
+          f"(source reason {source_reason!r})")
 stored = observations(health)
 check(len(stored) == 2, "exactly two observations were written")
 success = [o for o in stored if o.dimension == "success-count"]
@@ -344,8 +610,10 @@ check(s.source_fingerprint == expected_fingerprint(cap, "CRES-000001"),
       "the observation carries the CRES fingerprint")
 check(s.to_dict()["provenance"] == {"class": "observed", "collector": "capability-outcome",
                                     "capability_result_id": "CRES-000001",
-                                    "invocation_record_id": "CINV-000001"},
-      "provenance names the CRES and the CINV")
+                                    "invocation_record_id": "CINV-000001",
+                                    "source_fingerprint_preimage":
+                                        "kyri-cres-fingerprint/v1"},
+      "provenance names the CRES, the CINV and the versioned fingerprint preimage")
 fact = dict(stage1(cap)[0], outcome_class="exploded")
 check(OC.collect_outcomes(health_store(), lines_of([fact])).results[0].reason
       == "outcome-class-unmapped", "an unmapped outcome class is refused, never defaulted")
@@ -356,7 +624,7 @@ populate(cap, [cres(1, "provider-error", ended_at=None),
                cres(2, "provider-error", ended_at="yesterday"),
                cres(3, "completed", ended_at="2026-12-21T10:00:00"),
                cres(4, "completed", ended_at="2026-12-14T10:00:00+00:00",
-                    recorded_at="2026-12-21T10:00:00+00:00")])
+                    recorded_at=datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc))])
 health = health_store()
 report = OC.collect_outcomes(health, lines_of(stage1(cap)))
 reasons = [r.reason for r in report.results]
@@ -439,6 +707,9 @@ for label, fact in (
         ("a non-instance subject", dict(good, instance_id="CINST-000007\n")),
         ("a short fingerprint", dict(good, source_fingerprint="sha256:abc")),
         ("a numeric reason", dict(good, reason=0)),
+        ("result_admitted as a string", dict(good, result_admitted="true")),
+        ("result_admitted as an integer", dict(good, result_admitted=1)),
+        ("result_admitted null", dict(good, result_admitted=None)),
         ("an unknown kind", dict(good, kind="verdict")),
         ("a forged stage-1 refusal", {"kind": "refusal", "capability_result_id": "CRES-000001",
                                       "code": "anything"})):
@@ -535,7 +806,7 @@ check(sorted(p.name for p in package.glob("*.py")) == ["__init__.py", "capabilit
       "tools/health_collection holds exactly the reviewed modules")
 APPROVED = {"tools.capability.records", "tools.capability.store",
             "tools.common.canonical_json"}
-STDLIB = {"__future__", "hashlib", "os", "re", "stat", "sys", "typing"}
+STDLIB = {"__future__", "datetime", "hashlib", "os", "re", "stat", "sys", "typing"}
 for path in sorted(package.glob("*.py")):
     imported = set()
     for node in ast.walk(ast.parse(path.read_text())):

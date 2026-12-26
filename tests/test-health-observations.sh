@@ -339,12 +339,41 @@ class Watched(HealthStore):
         return super().write_record(kind, record)
 
 
-watched_root = SCRATCH / "watched"
-watched_root.mkdir()
-O.ingest_observation(Watched(watched_root), OBSERVATION, registered_collectors=REGISTERED)
-order = [event for event, _ in Watched.events]
-check(order == ["enter", "scan", "allocate", "write", "exit"],
-      f"replay lookup, allocation and write happen inside one critical section: {order}")
+# TD-1: the lookup goes through the observation index, and falls back to the
+# scan when the index cannot serve. Either way it is inside the section.
+_real_find_replay = O.find_replay
+
+
+def _watched_find_replay(store, content):
+    Watched.events.append(("lookup", "index"))
+    return _real_find_replay(store, content)
+
+
+O.find_replay = _watched_find_replay
+try:
+    watched_root = SCRATCH / "watched"
+    watched_root.mkdir()
+    O.ingest_observation(Watched(watched_root), OBSERVATION,
+                         registered_collectors=REGISTERED)
+    order = [event for event, _ in Watched.events]
+    check(order == ["enter", "lookup", "allocate", "write", "exit"],
+          f"replay lookup, allocation and write happen inside one critical section: {order}")
+
+    def _unavailable(store, content):
+        Watched.events.append(("lookup", "index"))
+        raise O.IndexUnavailable
+
+    O.find_replay = _unavailable
+    Watched.events.clear()
+    fallback_root = SCRATCH / "watched-fallback"
+    fallback_root.mkdir()
+    O.ingest_observation(Watched(fallback_root), OBSERVATION,
+                         registered_collectors=REGISTERED)
+    order = [event for event, _ in Watched.events]
+    check(order == ["enter", "lookup", "scan", "allocate", "write", "exit"],
+          f"an unavailable index falls back to the scan, inside the section: {order}")
+finally:
+    O.find_replay = _real_find_replay
 
 # --- determinism ----------------------------------------------------------------
 one, two = fresh_store(), fresh_store()

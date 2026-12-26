@@ -300,13 +300,21 @@ chdeg_required = set(chdeg.get("required_fields") or [])
 proof = {"hysteresis", "hysteresis_satisfied_over_seconds",
          "hysteresis_first_observation_id", "hysteresis_last_observation_id",
          "hysteresis_sample_count", "hysteresis_observed_max_gap_seconds"}
-missing_proof = sorted(proof - chdeg_required)
-check(not missing_proof,
+# ENG-0006 Q-H11-1: the proof is required by each hysteresis basis rather than
+# unconditionally, because a move between non-findings has none to show. It is
+# still never optional.
+chdeg_conditional = set(chdeg.get("conditionally_required_fields") or [])
+missing_proof = sorted(proof - chdeg_conditional)
+check(not missing_proof and set(chdeg.get("hysteresis_proof_fields") or []) == proof,
       "T5 CHDEG requires every field needed to reproduce the transition "
       f"(missing: {missing_proof})")
-check("hysteresis_satisfied_over_seconds" not in
-      set(chdeg.get("optional_fields") or []),
-      "T5 hysteresis evidence is required on CHDEG, not optional")
+check(all("hysteresis-proof" in chdeg["transition_bases"][basis]["requires"]
+          for basis in ("entry-hysteresis", "exit-hysteresis"))
+      and all("hysteresis-proof" in chdeg["transition_bases"][basis]["forbids"]
+              for basis in ("current-evidence", "evidence-insufficient")),
+      "T5 both hysteresis bases require the proof and neither other basis carries one")
+check(not proof & set(chdeg.get("optional_fields") or []),
+      "T5 hysteresis evidence is never optional on CHDEG")
 
 print("--- T6: relationship edges, ontology against the schemas that cite ---")
 

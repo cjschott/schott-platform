@@ -44,6 +44,8 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import yaml
+
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root))
 failures = 0
@@ -82,8 +84,8 @@ def at(seconds_before):
 EVAL = at(0)
 
 # --- hand-written fixtures -----------------------------------------------------
-# A 300-second freshness policy and a 120-second duration: see Q-H10-4 for why
-# the duration must not exceed the policy.
+# A 300-second freshness policy and a 120-second duration. Q-H10-4 removed the
+# need for the duration to fit inside the policy; see LONG_LATENCY.
 LATENCY = {
     "dimension": "latency", "unit": "milliseconds",
     "aggregation": {"kind": "instant"},
@@ -423,13 +425,166 @@ check(r.state == "unknown",
       "a collector that never ran is also unknown: absence of failures is not health")
 r = as_record(derive(fenv, [obs("failure-count", "1", 100, collector="capability-outcome")]))
 check(r.state == "healthy",
-      "one failure under a gt-3 condition is a count of 1, not satisfied: healthy (see Q-H10-4)")
+      "one failure under a gt-3 condition is a count of 1, not satisfied: healthy")
 many = [obs("failure-count", "1", s, collector="capability-outcome")
         for s in (500, 400, 300, 200, 100)]
 r = as_record(derive(fenv, many))
 check(r.state == "unknown"
-      and dr(r, "failure-count")["standing"] == "violation-not-established",
-      "five failures satisfy gt-3, but per-observation hysteresis cannot establish it (Q-H10-4)")
+      and dr(r, "failure-count")["standing"] == "violation-not-established"
+      and "gap-exceeds-maximum" in dr(r, "failure-count")["reason"],
+      "five failures 100s apart satisfy gt-3, but not continuously within a 60s "
+      "maximum gap: not established")
+
+print("--- Q-H10-4: a windowed failure count degrades and recovers ---")
+
+
+def failure_obs(*seconds):
+    return [obs("failure-count", "1", s, collector="capability-outcome") for s in seconds]
+
+
+dense = failure_obs(*range(600, 0, -30))
+d = derive(fenv, dense)
+r = as_record(d)
+check(r.state == "degraded" and dr(r, "failure-count")["standing"] == "violating",
+      "failures every 30s hold gt-3 over the duration: the count establishes degraded")
+check(dr(r, "failure-count")["finding_state"] == "degraded",
+      "an execution-failure finding supports degraded (Q-H10-5)")
+check({o.observation_id for o in dense} >= set(r.derived_from_observation_ids)
+      and dense[0].observation_id in r.derived_from_observation_ids,
+      "it cites the failures the window counted")
+fdegraded = as_record(derive(fenv, dense, evaluated_at=at(0)), "CHSTATE-000010")
+later = (T + timedelta(seconds=1800)).isoformat()
+# One failure every 300s holds the 600s window at two.
+low_rate = [obs("failure-count", "1", -s, collector="capability-outcome")
+            for s in range(900, 1801, 300)]
+recovery_env = envelope(dict(FAILURES, exit_condition={"operator": "le", "value": "2"},
+                             hysteresis={"kind": "duration", "seconds": 600,
+                                         "max_gap_seconds": 400, "min_samples": 2}))
+d = derive(recovery_env, dense + low_rate, prior=fdegraded, evaluated_at=later)
+r = as_record(d, "CHSTATE-000011")
+check(r.state == "healthy" and dr(r, "failure-count")["recovery"] == "exit-proven",
+      "a sustained low failure rate proves the windowed exit: degraded recovers")
+check(d.transition == ("degraded", "healthy"), "and that is a transition")
+silent = derive(recovery_env, dense, prior=fdegraded, evaluated_at=later)
+r = as_record(silent, "CHSTATE-000012")
+check(r.state == "degraded" and dr(r, "failure-count")["finding"] == "retained"
+      and dr(r, "failure-count")["standing"] == "unknown",
+      "after failures stop entirely the finding is retained: silence is not recovery "
+      "(returned as Q-H10-6)")
+
+print("--- Q-H10-4: a duration longer than the freshness policy degrades ---")
+LONG_LATENCY = dict(LATENCY, freshness_policy_seconds=60)
+long_env = envelope(LONG_LATENCY)
+r = as_record(derive(long_env, violating_run(seconds=(130, 100, 70, 40, 10))))
+check(r.state == "degraded",
+      "a 120s duration under a 60s policy establishes degraded, which was unreachable")
+held = as_record(derive(long_env, violating_run(seconds=(130, 100, 70, 40, 10))),
+                 "CHSTATE-000013")
+exits = [obs("latency", "900", -s) for s in (20, 50, 80, 110, 140)]
+r = as_record(derive(long_env, violating_run(seconds=(130, 100, 70, 40, 10)) + exits,
+                     prior=held, evaluated_at=at(-140)))
+check(r.state == "healthy" and dr(r, "latency")["recovery"] == "exit-proven",
+      "and recovery under the same policy is reachable")
+
+print("--- Q-H10-5: explicit dimension-to-state mappings ---")
+CHSTATE = yaml.safe_load((root / "platform-model/schemas/"
+                          "capability-health-state.schema.yaml").read_text())
+check(D.FINDING_STATE_BY_DIMENSION == CHSTATE["finding_state_by_dimension"],
+      "the module's mapping is the schema's")
+check(set(D.FINDING_STATE_BY_DIMENSION) == set(H.DIMENSIONS),
+      "the mapping is total over the record model's dimensions")
+check({k for k, v in CHSTATE["finding_state_by_dimension"].items()
+       if v == "unavailable"} == {"availability", "transport-health"},
+      "only availability and transport-health may support unavailable")
+check(CHSTATE["missing_or_stale_evidence_may_establish_unavailable"] is False,
+      "the schema forbids silence establishing unavailable")
+TRANSPORT = dict(AVAILABILITY, dimension="transport-health")
+down = [obs("availability", "0", s, collector="network-probe") for s in (70, 40, 10)]
+d = derive(envelope(AVAILABILITY), down)
+r = as_record(d)
+check(r.state == "unavailable"
+      and dr(r, "availability")["finding_state"] == "unavailable",
+      "an established availability violation by an independent collector is unavailable")
+check(set(o.observation_id for o in down) <= set(r.derived_from_observation_ids),
+      "and cites the interval that establishes it")
+r = as_record(derive(envelope(TRANSPORT),
+                     [obs("transport-health", "0", s, collector="network-probe")
+                      for s in (70, 40, 10)]))
+check(r.state == "unavailable", "an established transport-health violation is unavailable")
+r = as_record(derive(envelope(AVAILABILITY),
+                     [obs("availability", "0", s, collector=SUBJECT) for s in (70, 40, 10)]))
+check(r.state == "degraded" and dr(r, "availability")["finding_state"] == "degraded",
+      "a subject reporting its own unavailability has been reached: degraded, not unavailable")
+mixed_down = down[:2] + [obs("availability", "0", 10, collector=SUBJECT)]
+r = as_record(derive(envelope(AVAILABILITY), mixed_down))
+check(r.state == "degraded",
+      "one self-reported observation in the interval withholds unavailable")
+for label, observations in (
+        ("no availability observation", []),
+        ("stale availability observations", [obs("availability", "0", s,
+                                                 collector="network-probe")
+                                             for s in (900, 870, 840)]),
+        ("failed collections", [obs("availability", None, s, status="failed",
+                                    collector="network-probe") for s in (70, 40, 10)]),
+        ("an unestablished violation", down[-1:])):
+    r = as_record(derive(envelope(AVAILABILITY), observations))
+    check(r.state == "unknown", f"{label} never establishes unavailable")
+r = as_record(derive(envelope(LATENCY, AVAILABILITY), violating_run() + down))
+check(r.state == "unavailable"
+      and dr(r, "latency")["finding_state"] == "degraded",
+      "the worst finding wins: unavailable over degraded, each recorded per dimension")
+for name in ("latency", "heartbeat-freshness"):
+    entry = {"latency": LATENCY, "heartbeat-freshness": HEARTBEAT}[name]
+    value = {"latency": "2500", "heartbeat-freshness": "120"}[name]
+    r = as_record(derive(envelope(entry, LATENCY) if name != "latency" else envelope(entry),
+                         [obs(name, value, s) for s in (130, 100, 70, 40, 10)]))
+    check(r.state == "degraded", f"an established {name} violation is degraded, never unavailable")
+
+print("--- Q-H10-5: prior findings are preserved until recovery ---")
+gone = as_record(derive(envelope(AVAILABILITY, LATENCY), down + violating_run()),
+                 "CHSTATE-000020")
+check(gone.state == "unavailable", "fixture: unavailable resting on availability and latency")
+r = as_record(derive(envelope(AVAILABILITY, LATENCY), down + violating_run(), prior=gone,
+                     evaluated_at=at(-600)))
+check(r.state == "unavailable"
+      and dr(r, "availability")["finding"] == "retained"
+      and dr(r, "availability")["finding_state"] == "unavailable",
+      "evidence loss retains unavailable, with the state the finding supported")
+back = [obs("availability", "1", -s, collector="network-probe") for s in (10, 40, 70)]
+d = derive(envelope(AVAILABILITY, LATENCY), down + violating_run() + back, prior=gone,
+           evaluated_at=at(-70))
+r = as_record(d)
+check(r.state == "degraded" and dr(r, "availability")["recovery"] == "exit-proven"
+      and dr(r, "latency")["finding"] == "retained",
+      "a proven availability exit with the latency finding retained is degraded: "
+      "unavailability is disproved, the degradation is not")
+check(d.transition == ("unavailable", "degraded"), "and that is a transition")
+still_up = [obs("availability", "1", -s, collector="network-probe")
+            for s in range(10, 151, 30)]
+d = derive(envelope(AVAILABILITY, LATENCY),
+           down + violating_run() + still_up
+           + [obs("latency", "900", -s) for s in (0, 30, 60, 90, 120, 150)],
+           prior=gone, evaluated_at=at(-150))
+check(as_record(d).state == "healthy" and d.transition == ("unavailable", "healthy"),
+      "with both exits proven the subject recovers to healthy")
+# A prior naming its state on one finding and not on another: the unnamed one
+# carries the prior's state, so it is not eased when the named one exits.
+mixed = gone.to_dict()
+mixed["dimension_results"]["latency"].pop("finding_state")
+mixed_prior = H.parse(STATE, dict(mixed, state_id="CHSTATE-000021"))
+r = as_record(derive(envelope(AVAILABILITY, LATENCY), down + violating_run() + back,
+                     prior=mixed_prior, evaluated_at=at(-70)))
+check(r.state == "unavailable" and dr(r, "latency")["finding_state"] == "unavailable"
+      and dr(r, "availability")["recovery"] == "exit-proven",
+      "a finding that names no state carries its prior's, even after another exits")
+self_down = [obs("availability", "0", -s, collector=SUBJECT) for s in (10, 40, 70)]
+r = as_record(derive(envelope(AVAILABILITY, LATENCY), down + violating_run() + self_down,
+                     prior=gone, evaluated_at=at(-70)))
+check(r.state == "unavailable"
+      and dr(r, "availability")["standing"] == "violating"
+      and dr(r, "availability")["finding"] == "retained"
+      and dr(r, "availability")["finding_state"] == "unavailable",
+      "a retained unavailable finding is not eased by a milder one established now")
 
 print("--- determinism ---")
 inputs = run + recovered + [obs("availability", "1", 10)]

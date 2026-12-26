@@ -359,6 +359,9 @@ jobs:
       - name: Health execution-outcome collection tests
         run: bash tests/test-health-collection.sh
 
+      - name: Health observation index tests
+        run: bash tests/test-health-observation-index.sh
+
       - name: Health operator commands and helpers tests
         run: bash tests/test-health-operator.sh
 

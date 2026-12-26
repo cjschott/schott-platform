@@ -1452,8 +1452,9 @@ done
 # eight names above stay forbidden, and a health package holding anything but
 # the three approved modules fails here exactly as it would have before.
 # ENG-0006-H7a added `ingest.py`, ENG-0006-H18 `operator.py` and ENG-0006-H8/H9
-# `observations.py`, and ENG-0006-H10/H13 `derivation.py` and `outcomes.py`,
-# matching tests/test-capability-health.sh.
+# `observations.py`, ENG-0006-H10/H13 `derivation.py` and `outcomes.py`, and the
+# H10/H13 completion `collector_registry.py` (Q-H13-3) and `observation_index.py`
+# (TD-1), matching tests/test-capability-health.sh.
 if [[ ! -d "${ROOT}/tools/health" ]]; then
   pass "no fabric runtime package: tools/health"
 else
@@ -1461,7 +1462,7 @@ else
   while IFS= read -r static_health_file; do
     static_health_rel="tools/health/${static_health_file#"${ROOT}/tools/health/"}"
     case "${static_health_rel}" in
-      tools/health/__init__.py|tools/health/records.py|tools/health/errors.py|tools/health/conditions.py|tools/health/freshness.py|tools/health/hysteresis.py|tools/health/store.py|tools/health/ingest.py|tools/health/operator.py|tools/health/observations.py|tools/health/derivation.py|tools/health/outcomes.py) ;;
+      tools/health/__init__.py|tools/health/records.py|tools/health/errors.py|tools/health/conditions.py|tools/health/freshness.py|tools/health/hysteresis.py|tools/health/store.py|tools/health/ingest.py|tools/health/operator.py|tools/health/observations.py|tools/health/derivation.py|tools/health/outcomes.py|tools/health/collector_registry.py|tools/health/observation_index.py) ;;
       *) static_health_unapproved+="${static_health_rel} " ;;
     esac
   done < <(find "${ROOT}/tools/health" -type f -not -path '*__pycache__*' | sort)

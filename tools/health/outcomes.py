@@ -6,8 +6,10 @@ wrote, decides attribution, and ingests one observation per qualifying
 imports nothing from another plane.
 
 **Identity comes from this code path, not from the input** (ruling 3, the H13
-boundary ruling). `collector_id` is the compiled `COLLECTOR_ID`, and the
-closed set handed to ingestion is the compiled `PRODUCTION_COLLECTORS`. A fact
+boundary ruling, and Q-H13-3). `collector_id` is the compiled `COLLECTOR_ID`,
+whose declaration in Health's closed collector registry names this module as
+the collector, and the closed set handed to ingestion is the compiled
+`PRODUCTION_COLLECTORS`. A fact
 carries no collector, dimension, unit, value or provenance shape: each is
 decided here, so a substituted input can at most describe a different
 capability result, which anything able to write the Capability store could
@@ -23,10 +25,14 @@ already do (see stage 1 on the trust limit).
   serialisation-failure        not counted: Kyri's failure, not the subject's
   timeout, interrupted         not counted: ambiguous (D2)
 
-A `completed` result whose output was not admitted (its CRES `reason` is set,
-G11-AN's `result-missing`) is not counted either way: the table predates that
-case, and calling it a success would manufacture a positive reading. It is
-returned for review.
+**A completed execution without an admitted result is never a success**
+(ruling on Q-H13-4). `success-count` needs `completed`, an admitted result and
+no reason. A `completed` result without one is a failure only where the
+execution contract attributes the missing result to the capability instance,
+and it attributes it to nobody: the contract presents it as `result-missing`,
+`serialisation-failure` or `adapter-error` without naming a party, and the
+CRES `reason` cannot tell those apart. It is therefore not counted, reported
+as `completed-without-admitted-result` with the CRES reason beside it.
 
 **One observation per qualifying result** (ruling on Q-H13-1), valued "1",
 observed at the result's `ended_at` -- the execution's own end, never
@@ -46,6 +52,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from . import errors as E
+from .collector_registry import COLLECTORS
+from .observation_index import IndexUnavailable, find_by_reference
 from .observations import ingest_observation
 from .operator import _open_store
 from .records import SOURCE_FINGERPRINT, _instant, parse
@@ -55,7 +63,8 @@ __all__ = ["ATTRIBUTION", "COLLECTOR_ID", "PRODUCTION_COLLECTORS", "CollectionRe
            "collect_command", "collect_outcomes"]
 
 COLLECTOR_ID = "capability-outcome"
-PRODUCTION_COLLECTORS = frozenset({COLLECTOR_ID})
+DECLARATION = COLLECTORS[COLLECTOR_ID]
+PRODUCTION_COLLECTORS = frozenset({DECLARATION.collector_id})
 
 # outcome class -> (dimension, or None when not counted, and why). Every
 # released class but one; the suite holds the keys to
@@ -75,12 +84,18 @@ ATTRIBUTION: Mapping[str, tuple[str | None, str | None]] = {
 }
 
 FACT_FIELDS = ("kind", "capability_result_id", "invocation_record_id",
-               "instance_id", "outcome_class", "reason", "ended_at",
-               "source_fingerprint")
+               "instance_id", "outcome_class", "reason", "result_admitted",
+               "ended_at", "source_fingerprint")
 STAGE1_REFUSALS = frozenset({
-    "result-unreadable", "result-malformed", "source-not-canonical",
-    "invocation-unreadable", "invocation-malformed",
+    "result-unreadable", "result-malformed", "recorded-at-invalid",
+    "source-not-canonical", "invocation-unreadable", "invocation-malformed",
 })
+# The Capability writer's governed terminal reasons
+# (`tools.capability.records.TERMINAL_REASONS`), restated because Health may
+# not import the Capability Runtime; the suite asserts they agree. Reported
+# beside an uncounted completion, so it can be inspected without echoing an
+# arbitrary source string.
+TERMINAL_REASONS = ("result-missing", "serialisation-failure")
 RESULT_ID = re.compile(r"CRES-[0-9]{6}")
 INVOCATION_ID = re.compile(r"CINV-[0-9]{6}")
 INSTANCE_ID = re.compile(r"CINST-[0-9]{6}")
@@ -104,6 +119,8 @@ class OutcomeResult:
     reason: str | None = None
     observation_id: str | None = None
     record_code: str | None = None
+    # For an uncounted completion: the CRES reason, or `unrecognised`.
+    source_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +172,7 @@ def _fact_valid(fact: Mapping[str, Any]) -> bool:
             and _text_matching(fact["instance_id"], INSTANCE_ID)
             and isinstance(fact["outcome_class"], str)
             and (fact["reason"] is None or isinstance(fact["reason"], str))
+            and type(fact["result_admitted"]) is bool
             and (fact["ended_at"] is None or isinstance(fact["ended_at"], str))
             and _text_matching(fact["source_fingerprint"], SOURCE_FINGERPRINT))
 
@@ -175,13 +193,14 @@ def _observation(fact: Mapping[str, Any], dimension: str) -> dict[str, Any]:
             "collector": COLLECTOR_ID,
             "capability_result_id": fact["capability_result_id"],
             "invocation_record_id": fact["invocation_record_id"],
+            "source_fingerprint_preimage": DECLARATION.fingerprint_preimage,
         },
     }
 
 
-def _stored_by_result(store: HealthStore) -> dict[str, dict[str, Any]]:
-    """What this collector already stored, per capability result."""
-    stored: dict[str, dict[str, Any]] = {}
+def _scanned_for_result(store: HealthStore, identifier: str) -> list:
+    """Every observation this collector stored for one result, by full scan."""
+    found = []
     for stem, payload in store.scan_records("capability-health-observation"):
         if not isinstance(payload, dict):
             continue
@@ -189,14 +208,30 @@ def _stored_by_result(store: HealthStore) -> dict[str, dict[str, Any]]:
             record = parse("capability-health-observation", payload)
         except E.HealthRecordError:
             continue
-        if record.collector_id != COLLECTOR_ID or record.observation_id != stem:
-            continue
-        origin = record.provenance.get("capability_result_id")
-        if isinstance(origin, str):
-            content = record.to_dict()
-            del content["observation_id"]
-            stored.setdefault(origin, content)
-    return stored
+        if record.collector_id == COLLECTOR_ID and record.observation_id == stem \
+                and record.provenance.get("capability_result_id") == identifier:
+            found.append(record)
+    return found
+
+
+def _stored_for_result(store: HealthStore, identifier: str) -> dict[str, Any] | None:
+    """What this collector already stored for one capability result: the
+    first such observation, in identifier order, without its identity.
+
+    Read through the observation index inside the store's critical section,
+    so it sees every committed observation; by scan when the index cannot
+    serve. Each candidate the index names is verified in full."""
+    with store.request_critical_section("observation"):
+        try:
+            found = find_by_reference(store, COLLECTOR_ID, "capability_result_id",
+                                      identifier)
+        except IndexUnavailable:
+            found = _scanned_for_result(store, identifier)
+    if not found:
+        return None
+    content = found[0].to_dict()
+    del content["observation_id"]
+    return content
 
 
 def _refused(identifier: Any, reason: str, *, record_code: str | None = None,
@@ -210,8 +245,7 @@ def _refused(identifier: Any, reason: str, *, record_code: str | None = None,
                          observation_id=observation_id)
 
 
-def _collect_one(store: HealthStore, fact: Any, seen: set[str],
-                 stored: dict[str, dict[str, Any]]) -> OutcomeResult:
+def _collect_one(store: HealthStore, fact: Any, seen: set[str]) -> OutcomeResult:
     if fact is None:
         return _refused(None, "line-malformed")
     identifier = fact.get("capability_result_id")
@@ -229,8 +263,13 @@ def _collect_one(store: HealthStore, fact: Any, seen: set[str],
     if fact["outcome_class"] not in ATTRIBUTION:
         return _refused(identifier, "outcome-class-unmapped")
     dimension, uncounted = ATTRIBUTION[fact["outcome_class"]]
-    if dimension == "success-count" and fact["reason"] is not None:
-        dimension, uncounted = None, "completed-without-admitted-result"
+    if dimension == "success-count" and \
+            (fact["result_admitted"] is not True or fact["reason"] is not None):
+        return OutcomeResult(
+            status="not-counted", capability_result_id=identifier,
+            reason="completed-without-admitted-result",
+            source_reason=fact["reason"] if fact["reason"] is None
+            or fact["reason"] in TERMINAL_REASONS else "unrecognised")
     if dimension is None:
         return OutcomeResult(status="not-counted", capability_result_id=identifier,
                              reason=uncounted)
@@ -241,13 +280,12 @@ def _collect_one(store: HealthStore, fact: Any, seen: set[str],
     except E.HealthRecordError:
         return _refused(identifier, "ended-at-invalid")
     payload = _observation(fact, dimension)
-    previous = stored.get(identifier)
+    previous = _stored_for_result(store, identifier)
     if previous is not None and previous != payload:
         return _refused(identifier, "result-conflicts-with-stored")
     result = ingest_observation(store, payload,
                                 registered_collectors=PRODUCTION_COLLECTORS)
     if result.status in ("accepted", "replayed"):
-        stored[identifier] = payload
         return OutcomeResult(status=result.status, capability_result_id=identifier,
                              observation_id=result.observation_id)
     if result.status == "committed-unverified":
@@ -262,9 +300,8 @@ def collect_outcomes(store: HealthStore, lines: Iterable[Any]) -> CollectionRepo
     if not isinstance(store, HealthStore):
         raise E.refuse(E.FIELD_TYPE_INVALID, kind="capability-outcome",
                        field="store")
-    stored = _stored_by_result(store)
     seen: set[str] = set()
-    results = tuple(_collect_one(store, _line(raw), seen, stored) for raw in lines)
+    results = tuple(_collect_one(store, _line(raw), seen) for raw in lines)
     return CollectionReport(results=results)
 
 

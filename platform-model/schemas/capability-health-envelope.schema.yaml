@@ -297,6 +297,20 @@ hysteresis_continuity:
   reset_on_non_violating_usable_observation: true
   reset_on_gap_exceeding_maximum: true
   gap_cause_affects_reset: false
+  # ENG-0006 Q-H10-4 (2026-12-26). What "violation throughout" means under
+  # each aggregation. A windowed count is violated by its COUNT, never by one
+  # observation, so the declared windowed condition must hold at every
+  # instant of the interval.
+  violation_required_by_aggregation:
+    instant: every-usable-observation-in-interval
+    windowed_count: declared-condition-at-every-instant-of-interval
+  # An observation is fresh for the instants within the policy after it. An
+  # interval may be longer than the policy when every instant of it is
+  # supported by evidence fresh at that instant; an instant with none breaks
+  # continuity as a gap does. The newest observation must be fresh at t1.
+  usable_observation_freshness_judged_at: each-instant-the-observation-supports
+  interval_end_requires_fresh_evidence: true
+  duration_bounded_by_freshness_policy: false
 
 forbidden_fields:
   - learned_threshold

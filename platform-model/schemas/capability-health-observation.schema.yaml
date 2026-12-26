@@ -56,7 +56,7 @@ required_fields:
   - measured_value
   - unit
   - observed_at
-  # A GOVERNED identity from the platform's existing closed collector registry,
+  # A GOVERNED identity from Health's closed collector registry (Q-H13-3),
   # not a self-chosen string. A free-text source is not an identity: it cannot
   # be weighed against a contradicting one, and it lets a forged observation
   # name any origin it likes. These are the two fields the released
@@ -108,9 +108,18 @@ source_fingerprint_form: '^sha256:[0-9a-f]{64}$'
 source_fingerprint_meaning: content-identity
 source_fingerprint_authenticates: false
 
-# An unregistered collector_id is refused. The registry is the existing closed
-# one, so no parallel identity system is introduced.
+# An unregistered collector_id is refused. Amended 2026-12-26 (ruling on
+# Q-H13-3): the registry is Health's own -- closed, compiled into
+# `tools/health/collector_registry.py`, reviewed with ADR-0013 -- not the
+# Observation plane's `tools.collectors` registry, which Health may not import.
+# Nothing a submitter supplies can extend it, and a known identifier written
+# in a payload authenticates nothing: each declaration names the one code path
+# that writes it.
 collector_identity: closed-registry
+collector_registry: health-collector-registry
+collector_registry_module: tools/health/collector_registry.py
+collector_registry_extensible_at_runtime: false
+collector_identity_from: declared-collection-path
 free_text_source: forbidden
 
 # Two or more FRESH observations of the same dimension for the same subject,
@@ -147,6 +156,18 @@ execution_outcome_measured_value: '1'
 execution_outcome_observed_at: ended_at
 execution_outcome_timestamp_substitution: forbidden
 execution_outcome_recollection: idempotent
+# Ruling on Q-H13-2. The versioned preimage of the collector's
+# source_fingerprint, also named in each observation's provenance: the complete
+# CRES under kyri-strict-canonical-json/v1, with `recorded_at` -- an
+# offset-aware datetime, and nothing else -- rendered as its UTC instant
+# `YYYY-MM-DDTHH:MM:SS.ffffffZ`. Equivalent representations of one instant share
+# a fingerprint. Any other value canonical JSON cannot represent is refused.
+execution_outcome_fingerprint_preimage: kyri-cres-fingerprint/v1
+execution_outcome_fingerprint_rendered_fields: [recorded_at]
+# Ruling on Q-H13-4. A completed result counts as a success only with an
+# admitted result and no reason. Without one it is neither a success nor a
+# failure: the execution contract attributes a missing result to nobody.
+execution_outcome_completed_without_admitted_result: not-counted
 
 enums:
   subject_type:

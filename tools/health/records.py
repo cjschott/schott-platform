@@ -57,6 +57,35 @@ HEALTH_STATES = ("unknown", "unmonitored", "insufficient-policy", "healthy",
 # has no producer, and the ruling names these three.
 EMPTY_CITATION_STATES = ("unknown", "unmonitored", "insufficient-policy")
 
+# ENG-0006 Q-H11-1. Why a transition is recordable, mirroring CHDEG's
+# `transition_bases`. Two bases carry a hysteresis proof and move into or out
+# of a finding; two carry none and move only between non-findings. A move out
+# of a finding is representable ONLY as `exit-hysteresis`, so evidence loss can
+# never be recorded as a cleared finding.
+TRANSITION_BASES = ("entry-hysteresis", "exit-hysteresis", "current-evidence",
+                    "evidence-insufficient")
+HYSTERESIS_BASES = ("entry-hysteresis", "exit-hysteresis")
+# basis -> (permitted from-states, permitted to-states). A move must also change
+# the state, and `unavailable -> degraded` is the one move between findings
+# that leaves one: it is an exit. `withheld` has no producer and no basis.
+TRANSITION_MOVES: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "entry-hysteresis": (("unknown", "unmonitored", "insufficient-policy",
+                          "healthy", "degraded"),
+                         ("degraded", "unavailable")),
+    "exit-hysteresis": (("degraded", "unavailable"),
+                        ("healthy", "unknown", "insufficient-policy", "degraded")),
+    "current-evidence": (("unknown", "unmonitored", "insufficient-policy"),
+                         ("healthy",)),
+    "evidence-insufficient": (("healthy", "unknown", "unmonitored",
+                               "insufficient-policy"),
+                              ("unknown", "unmonitored", "insufficient-policy")),
+}
+# The proof a hysteresis basis requires and every other basis must not carry.
+HYSTERESIS_PROOF_FIELDS = (
+    "hysteresis", "hysteresis_satisfied_over_seconds",
+    "hysteresis_first_observation_id", "hysteresis_last_observation_id",
+    "hysteresis_sample_count", "hysteresis_observed_max_gap_seconds")
+
 RECOMMENDATIONS = ("investigate", "review-envelope", "verify-observation-source",
                    "consider-manual-drain")
 
@@ -525,11 +554,8 @@ REQUIRED: Mapping[str, tuple[str, ...]] = {
         "reason", "evaluated_at", "provenance"),
     "capability-degradation-event": (
         "event_id", "subject_type", "subject_id", "from_state", "to_state",
-        "dimension", "entry_condition", "observed_at",
-        "derived_from_observation_ids", "provenance", "hysteresis",
-        "hysteresis_satisfied_over_seconds", "hysteresis_first_observation_id",
-        "hysteresis_last_observation_id", "hysteresis_sample_count",
-        "hysteresis_observed_max_gap_seconds"),
+        "transition_basis", "observed_at", "derived_from_observation_ids",
+        "provenance"),
     "capability-health-recommendation": (
         "recommendation_id", "subject_type", "subject_id", "recommendation",
         "reason", "derived_from_state_id", "created_at", "review_required",
@@ -541,6 +567,10 @@ REQUIRED: Mapping[str, tuple[str, ...]] = {
 
 CONDITIONAL: Mapping[str, tuple[str, ...]] = {
     "capability-health-state": ("review_required",),
+    # Required or forbidden by `transition_basis` (Q-H11-1).
+    "capability-degradation-event": (
+        "dimension", "entry_condition", "exit_condition", "reason",
+        *HYSTERESIS_PROOF_FIELDS),
 }
 
 OPTIONAL: Mapping[str, tuple[str, ...]] = {
@@ -550,7 +580,7 @@ OPTIONAL: Mapping[str, tuple[str, ...]] = {
         "collection_error", "freshness", "sample_window_seconds", "notes"),
     "capability-health-state": (
         "dimension_results", "supersedes", "superseded_by", "notes"),
-    "capability-degradation-event": ("exit_condition", "envelope_id", "notes"),
+    "capability-degradation-event": ("envelope_id", "notes"),
     "capability-health-recommendation": (
         "derived_from_event_id", "acknowledged_at", "acknowledged_by", "notes"),
     "capability-heartbeat": ("reported_uptime_seconds", "notes"),
@@ -837,33 +867,72 @@ def _validate_event(kind: str, p: Mapping[str, Any]) -> None:
     _member(kind, "subject_type", p["subject_type"], SUBJECT_TYPES,
             code=E.SUBJECT_TYPE_NOT_PERMITTED)
     _text(kind, "subject_id", p["subject_id"])
-    _member(kind, "from_state", p["from_state"], HEALTH_STATES)
-    _member(kind, "to_state", p["to_state"], HEALTH_STATES)
-    _member(kind, "dimension", p["dimension"], DIMENSIONS,
-            code=E.DIMENSION_NOT_DECLARED)
-    _condition(kind, "entry_condition", p["entry_condition"])
+    from_state = _member(kind, "from_state", p["from_state"], HEALTH_STATES)
+    to_state = _member(kind, "to_state", p["to_state"], HEALTH_STATES)
+    # ENG-0006 Q-H11-1. The basis decides which moves are recordable and what
+    # evidence each must carry. Checked before any evidence field, so a move
+    # the basis does not permit is refused for that and nothing else.
+    basis = _member(kind, "transition_basis", p["transition_basis"],
+                    TRANSITION_BASES)
+    sources, targets = TRANSITION_MOVES[basis]
+    if from_state == to_state:
+        # A re-derived state is not a transition (CHDEG
+        # `unchanged_state_produces_event: false`).
+        raise E.refuse(E.CONDITIONAL_REQUIREMENT_UNMET, kind=kind,
+                       field="to_state", detail="unchanged-state")
+    if from_state not in sources or to_state not in targets:
+        raise E.refuse(E.CONDITIONAL_REQUIREMENT_UNMET, kind=kind,
+                       field="transition_basis", detail=basis)
     _instant(kind, "observed_at", p["observed_at"])
-    _id_sequence(kind, "derived_from_observation_ids",
-                 p["derived_from_observation_ids"], "capability-health-observation")
+    _id_sequence(
+        kind, "derived_from_observation_ids", p["derived_from_observation_ids"],
+        "capability-health-observation",
+        empty_permitted=basis == "evidence-insufficient")
     _mapping(kind, "provenance", p["provenance"])
-    # The hysteresis proof. Every declared parameter has a matching OBSERVED
-    # value beside it, so an operator can recompute the verdict from this record
-    # and the cited observations without the evaluator. A transition that cannot
-    # show its hysteresis was satisfied is not recordable.
-    _hysteresis(kind, "hysteresis", p["hysteresis"])
-    _whole(kind, "hysteresis_satisfied_over_seconds",
-           p["hysteresis_satisfied_over_seconds"], minimum=1)
-    _identifier(kind, "hysteresis_first_observation_id",
-                p["hysteresis_first_observation_id"],
-                "capability-health-observation", code=E.REFERENCE_MALFORMED)
-    _identifier(kind, "hysteresis_last_observation_id",
-                p["hysteresis_last_observation_id"],
-                "capability-health-observation", code=E.REFERENCE_MALFORMED)
-    _whole(kind, "hysteresis_sample_count", p["hysteresis_sample_count"], minimum=1)
-    _whole(kind, "hysteresis_observed_max_gap_seconds",
-           p["hysteresis_observed_max_gap_seconds"], minimum=0)
-    if p.get("exit_condition") is not None:
-        _condition(kind, "exit_condition", p["exit_condition"])
+    if basis in HYSTERESIS_BASES:
+        # The hysteresis proof. Every declared parameter has a matching
+        # OBSERVED value beside it, so an operator can recompute the verdict
+        # from this record and the cited observations without the evaluator.
+        # A transition that cannot show its hysteresis was satisfied is not
+        # recordable.
+        proven = "entry_condition" if basis == "entry-hysteresis" \
+            else "exit_condition"
+        for field in ("dimension", proven, *HYSTERESIS_PROOF_FIELDS):
+            if p.get(field) is None:
+                raise E.refuse(E.CONDITIONAL_REQUIREMENT_UNMET, kind=kind,
+                               field=field, detail=basis)
+        _member(kind, "dimension", p["dimension"], DIMENSIONS,
+                code=E.DIMENSION_NOT_DECLARED)
+        _hysteresis(kind, "hysteresis", p["hysteresis"])
+        _whole(kind, "hysteresis_satisfied_over_seconds",
+               p["hysteresis_satisfied_over_seconds"], minimum=1)
+        # The proof's ends are citations in their own right: `validate_
+        # citations` resolves each and binds it to this subject at write time.
+        for field in ("hysteresis_first_observation_id",
+                      "hysteresis_last_observation_id"):
+            _identifier(kind, field, p[field], "capability-health-observation",
+                        code=E.REFERENCE_MALFORMED)
+        _whole(kind, "hysteresis_sample_count", p["hysteresis_sample_count"],
+               minimum=1)
+        _whole(kind, "hysteresis_observed_max_gap_seconds",
+               p["hysteresis_observed_max_gap_seconds"], minimum=0)
+        for field in ("entry_condition", "exit_condition"):
+            if p.get(field) is not None:
+                _condition(kind, field, p[field])
+    else:
+        # A move between non-findings has no hysteresis to show. Nothing is
+        # fabricated in its place: a proof, a dimension or a condition on such
+        # a record would claim a judgement nobody made.
+        for field in ("dimension", "entry_condition", "exit_condition",
+                      *HYSTERESIS_PROOF_FIELDS):
+            if p.get(field) is not None:
+                raise E.refuse(E.CONDITIONAL_REQUIREMENT_UNMET, kind=kind,
+                               field=field, detail=basis)
+    if basis == "evidence-insufficient" and p.get("reason") is None:
+        raise E.refuse(E.CONDITIONAL_REQUIREMENT_UNMET, kind=kind,
+                       field="reason", detail=basis)
+    if p.get("reason") is not None:
+        _text(kind, "reason", p["reason"])
     if p.get("envelope_id") is not None:
         _identifier(kind, "envelope_id", p["envelope_id"],
                     "capability-health-envelope", code=E.REFERENCE_MALFORMED)

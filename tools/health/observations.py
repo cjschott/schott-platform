@@ -12,21 +12,24 @@ verdict for anyone to approve. What it must carry is a governed origin.
   O3  full record validation of the would-be record, on a probe identity
   O4  `collector_id` is a member of the supplied closed set (H8 / C3)
   --  store-wide critical section entered
-  O5  replay: an identical observation already stored returns that record
+  O5  replay: an identical observation already stored returns that record,
+      found through the rebuildable observation index (TD-1), with every
+      candidate compared in full; a full scan when the index cannot serve
   O6  the record survives the store's serialisation, checked before allocation
   O7  identifier allocated -- from here a refusal leaves a permanent gap
   O8  written once
   O9  read back and re-verified; a failure is `committed-unverified`
 
-Every refusal before O7 writes nothing and consumes no identifier.
+Every refusal before O7 writes no record and consumes no identifier. The
+lookup at O5 may bring the derived index up to date first; that is not a
+record, and the index is never the authority on what is stored.
 
 **The collector set is supplied, not imported.** ADR-0013 binds
-`collector_id` to the platform's closed collector registry, and the registry
-(`tools.collectors.registry`) imports the Trust gateway. Health may import
-neither, so the set arrives as data, exactly as the production paths do: the
-installed helper that calls this will compile in a reviewed set, and a test
-holds that set to the registry's `ids()`. This module only enforces
-membership.
+`collector_id` to Health's closed collector registry
+(`tools.health.collector_registry`, ruling on Q-H13-3). The set arrives as
+data, exactly as the production path supplies it: the collector compiles in
+its own registry declaration, and its suite holds that set to the registry.
+This module only enforces membership.
 
 **Not here:** any judgement of the measured value (Q-H3-3 is unresolved, so
 the record model's existing rules apply unchanged), contradiction handling and
@@ -44,6 +47,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from . import errors as E
+from .observation_index import IndexUnavailable, find_replay, note_written
 from .records import IDENTITY_FIELD, parse
 from .store import HealthStore, HealthStoreError
 
@@ -159,10 +163,19 @@ def ingest_observation(store: HealthStore, payload: Any, *,
         # O5: an identical observation is the same evidence; storing it twice
         # would count it twice. A stored file that does not parse is not
         # usable evidence, so it cannot be the original and is not compared.
-        for stem, stored_payload in store.scan_records(OBSERVATION):
-            stored = _stored_observation(stem, stored_payload)
-            if stored is not None and _content_of(stored.to_dict()) == content:
-                return ObservationResult(status="replayed", observation_id=stem)
+        # The index names the candidates; the records decide. When it cannot
+        # serve, every record is compared, as before it existed.
+        try:
+            replayed, index = find_replay(store, content)
+        except IndexUnavailable:
+            replayed, index = None, None
+            for stem, stored_payload in store.scan_records(OBSERVATION):
+                stored = _stored_observation(stem, stored_payload)
+                if stored is not None and _content_of(stored.to_dict()) == content:
+                    replayed = stem
+                    break
+        if replayed is not None:
+            return ObservationResult(status="replayed", observation_id=replayed)
 
         # O6
         previewed = _stored_observation(OBSERVATION_PROBE_ID,
@@ -183,6 +196,9 @@ def ingest_observation(store: HealthStore, payload: Any, *,
             store.write_record(OBSERVATION, record)
         except HealthStoreError:
             return _observation_refused("O8", "write-refused")
+        # Written, so indexed now, whatever O9 finds. If this is interrupted
+        # the next lookup finds the file uncounted and indexes it.
+        note_written(index, observation_id)
 
         # O9: the reader is the authority on success.
         try:

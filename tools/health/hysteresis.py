@@ -16,12 +16,25 @@ interval regardless of why it exists, so `collection_failure_implies_subject_
 failure: false` is enforced arithmetically rather than by intention.
 
 **Violation is decided by the condition evaluator, not re-implemented here.**
-ENG-0006-D lists A3 among A5's upstream components, so each observation is
-classified by calling the public `evaluate_condition` with that single
-observation under `instant` aggregation: `satisfied` means usable and
-violating, `not-satisfied` means usable and not violating, and `unknown` means
-not usable. One audited comparison, no second copy of the decimal semantics,
-and no private import across module boundaries.
+ENG-0006-D lists A3 among A5's upstream components, so every judgement below
+is a call to the public `evaluate_condition`. One audited comparison, no second
+copy of the decimal or window semantics, and no private import across module
+boundaries.
+
+**The declared aggregation is what must hold** (ruling on Q-H10-4). For an
+`instant` condition each usable observation is judged on its own value. For a
+`windowed_count` condition no single observation violates anything -- the
+COUNT does -- so the declared windowed condition is evaluated at every instant
+where its value can change, and at a point inside every stretch between them,
+and must be `satisfied` at all of them.
+
+**Freshness is judged where the evidence is relied on.** An observation
+supports the instants within `freshness_policy_seconds` after it, not the
+evaluation instant alone. An interval may therefore be longer than the policy,
+provided every instant of it is supported by evidence that was fresh at that
+instant: a stretch in which no observation is fresh breaks continuity exactly
+as a gap does. The newest observation must still be fresh at the evaluation
+instant, so nothing stale supports a current transition.
 
 **A transition that cannot show its hysteresis was satisfied is not
 recordable.** CHDEG declares `unprovable_transition: refuse` and six required
@@ -209,37 +222,106 @@ def _hysteresis_of(hysteresis: Any) -> Mapping[str, Any]:
     return MappingProxyType(dict(hysteresis))
 
 
-def _classify(observation: Any, *, dimension: str, unit: str,
-              condition: Mapping[str, Any], policy: int,
-              evaluated_at: str) -> str:
-    """`violating`, `clear`, or `unusable`, decided by the condition evaluator.
+def _instant_violates(observation: Any, *, dimension: str, unit: str,
+                      condition: Mapping[str, Any], policy: int) -> bool:
+    """Whether one collected observation violates an `instant` condition.
 
-    Reuses the audited public entry point rather than re-implementing the
-    comparison, so the exact-decimal semantics, the usability rule and the
-    future-observation exclusion are all inherited rather than duplicated.
+    Judged at the observation's own instant, where it is fresh by definition,
+    by the audited public entry point rather than a second comparison.
     """
-    outcome = evaluate_condition(
+    return evaluate_condition(
         dimension=dimension, unit=unit, condition=condition,
         aggregation={"kind": "instant"}, freshness_policy_seconds=policy,
-        observations=[observation], evaluated_at=evaluated_at).outcome
-    if outcome == "satisfied":
-        return "violating"
-    if outcome == "not-satisfied":
-        return "clear"
-    return "unusable"
+        observations=[observation],
+        evaluated_at=observation.observed_at).outcome == "satisfied"
+
+
+def _instant_run(usable: list, *, dimension: str, unit: str,
+                 condition: Mapping[str, Any], policy: int,
+                 max_gap: int) -> list:
+    """The latest unbroken run of violating observations, oldest first.
+
+    Walks back from the newest usable observation. The run resets on a
+    non-violating observation, on a gap exceeding the declared maximum, and on
+    a gap longer than the freshness policy: inside such a gap no observation is
+    fresh, so the condition is unknown there and continuity is not shown.
+    """
+    run: list = []
+    for observation in reversed(usable):
+        if not _instant_violates(observation, dimension=dimension, unit=unit,
+                                 condition=condition, policy=policy):
+            break
+        if run:
+            gap = int((_moment(run[0]) - _moment(observation)).total_seconds())
+            if gap > max_gap or gap > policy:
+                break
+        run.insert(0, observation)
+    return run
+
+
+def _windowed_run(usable: list, *, dimension: str, unit: str,
+                  condition: Mapping[str, Any], aggregation: Mapping[str, Any],
+                  policy: int, instant: datetime) -> tuple[list, Any]:
+    """Where the windowed condition has held at every instant up to `t1`.
+
+    A window's count changes only where an observation enters or leaves it:
+    at its `observed_at`, and at `observed_at` plus the window or plus the
+    policy. Evaluating at each such point, and at a point inside each stretch
+    between consecutive ones, therefore evaluates every distinct value the
+    condition takes. Returns the observations inside the stretch and the
+    stretch's start, with the observations every evaluation rested on.
+    """
+    window = timedelta(seconds=aggregation["window_seconds"])
+    freshness = timedelta(seconds=policy)
+    horizon = max(window, freshness)
+    moments = [_moment(o) for o in usable]
+    points = {instant}
+    for moment in moments:
+        for point in (moment, moment + window, moment + freshness):
+            if point <= instant:
+                points.add(point)
+    ordered = sorted(points, reverse=True)
+
+    def holds(point: datetime) -> Any:
+        relevant = [o for o, m in zip(usable, moments)
+                    if point - horizon <= m <= point]
+        result = evaluate_condition(
+            dimension=dimension, unit=unit, condition=condition,
+            aggregation=aggregation, freshness_policy_seconds=policy,
+            observations=relevant, evaluated_at=point.isoformat())
+        return result if result.outcome == "satisfied" else None
+
+    supported: list = []
+    start = ordered[-1]
+    for index, point in enumerate(ordered):
+        held = holds(point)
+        if held is None:
+            start = point
+            break
+        supported.append((point, held.observation_ids))
+        if index + 1 < len(ordered):
+            following = ordered[index + 1]
+            middle = point - (point - following) / 2
+            held = holds(middle)
+            if held is None:
+                start = point
+                break
+            supported.append((middle, held.observation_ids))
+    run = [o for o, m in zip(usable, moments) if start <= m <= instant]
+    return run, (start, supported)
 
 
 def evaluate_hysteresis(*, dimension: Any, unit: Any, condition: Any,
-                        hysteresis: Any, freshness_policy_seconds: Any,
-                        observations: Any,
+                        aggregation: Any, hysteresis: Any,
+                        freshness_policy_seconds: Any, observations: Any,
                         evaluated_at: Any) -> HysteresisResult:
     """Decide whether the declared hysteresis is satisfied at a given instant.
 
     The candidate interval is `[t0, t1]` with `t1` the caller's evaluation
-    instant and `t0` the first observation of the latest unbroken run of
-    violating usable observations. Returns `satisfied` with a complete CHDEG
-    proof, `unsatisfied` with the declared requirement that failed, or
-    `unprovable` when no candidate interval exists.
+    instant and `t0` the start of the latest stretch over which the declared
+    condition, under its declared aggregation, has held continuously. Returns
+    `satisfied` with a complete CHDEG proof, `unsatisfied` with the declared
+    requirement that failed, or `unprovable` when no candidate interval exists.
 
     Every parameter is keyword-only and `evaluated_at` has no default, so the
     instant is always the caller's and an implicit "now" cannot be introduced
@@ -266,55 +348,66 @@ def evaluate_hysteresis(*, dimension: Any, unit: Any, condition: Any,
     max_gap = declared["max_gap_seconds"]
     min_samples = declared["min_samples"]
 
-    # Classify every selected observation once. `condition` is validated by the
-    # first call and refuses there, so a malformed condition never reaches the
-    # continuity arithmetic.
-    classified = [(observation,
-                   _classify(observation, dimension=dimension, unit=unit,
-                             condition=condition, policy=policy,
-                             evaluated_at=evaluated_at))
-                  for observation in selected]
-    usable = [(observation, state) for observation, state in classified
-              if state != "unusable"]
-
-    # Walk back from the newest usable observation. The interval resets on a
-    # non-violating usable observation and on a gap exceeding the maximum, so
-    # walking backwards from the end finds the latest unbroken violating run
-    # directly -- and a gap in USABLE observations is what a collection outage
-    # produces, which is why its cause never enters this arithmetic.
-    run: list = []
-    boundary_gap: Any = None
-    for observation, state in reversed(usable):
-        moment = datetime.fromisoformat(observation.observed_at)
-        if state != "violating":
-            break
-        if not run:
-            boundary_gap = int((instant - moment).total_seconds())
-        else:
-            gap = int((datetime.fromisoformat(run[0].observed_at) - moment
-                       ).total_seconds())
-            if gap > max_gap:
-                break
-        run.insert(0, observation)
-
-    if not run:
-        # Nothing to prove: no violating usable observation reaches the end of
-        # the interval, so there is no candidate interval to judge.
+    # The end of the interval. The condition, under its declared aggregation,
+    # must hold at `t1` on evidence fresh at `t1`; otherwise there is nothing
+    # to prove. This call also validates the condition and the aggregation, so
+    # a malformed declaration refuses before any continuity arithmetic.
+    current = evaluate_condition(
+        dimension=dimension, unit=unit, condition=condition,
+        aggregation=aggregation, freshness_policy_seconds=policy,
+        observations=selected, evaluated_at=evaluated_at)
+    if current.outcome != "satisfied":
         return HysteresisResult("unprovable", "no-candidate-interval", None)
 
-    # Clause 4's boundary leg. The `t0`-to-first leg is satisfied by
-    # construction, because `t0` IS the first observation of the run -- see
-    # Q-H5-2 in the ENG-0006-H5 report.
-    if boundary_gap is not None and boundary_gap > max_gap:
+    # Usable for continuity: collected, and not after `t1`. Whether each is
+    # fresh is judged at the instants it supports, below.
+    usable = [o for o in selected if o.collection_status == "collected"
+              and _moment(o) <= instant]
+    if aggregation["kind"] == "instant":
+        windowed = None
+        run = _instant_run(usable, dimension=dimension, unit=unit,
+                           condition=condition, policy=policy, max_gap=max_gap)
+    else:
+        run, windowed = _windowed_run(usable, dimension=dimension, unit=unit,
+                                      condition=condition,
+                                      aggregation=aggregation, policy=policy,
+                                      instant=instant)
+        # A gap resets the interval whatever the count did across it: walk
+        # back and keep only the run after the last gap over the maximum.
+        for index in range(len(run) - 1, 0, -1):
+            if int((_moment(run[index]) - _moment(run[index - 1])
+                    ).total_seconds()) > max_gap:
+                run = run[index:]
+                break
+
+    if not run:
+        # The windowed condition held without a single observation inside the
+        # interval: nothing measured it there, so coverage is not shown.
+        return HysteresisResult("unsatisfied", "coverage-below-minimum-samples",
+                                None)
+
+    moments = [_moment(o) for o in run]
+    start = moments[0]
+    if windowed is not None:
+        # Clause 4's start leg: the first observation must lie within the
+        # maximum gap of `t0`, or `t0` moves to it.
+        stretch_start = windowed[0]
+        if stretch_start <= start and \
+                int((start - stretch_start).total_seconds()) <= max_gap:
+            start = stretch_start
+    # Clause 4's boundary leg, checked before the duration: a run that does not
+    # reach `t1` was reset, so there is no span to be short.
+    boundary_gap = int((instant - moments[-1]).total_seconds())
+    if boundary_gap > max_gap:
         return HysteresisResult("unsatisfied", "gap-exceeds-maximum", None)
 
-    moments = [datetime.fromisoformat(o.observed_at) for o in run]
-    achieved = int((instant - moments[0]).total_seconds())
+    achieved = int((instant - start).total_seconds())
     gaps = [int((moments[i + 1] - moments[i]).total_seconds())
             for i in range(len(moments) - 1)]
-    # The observed maximum includes the last-to-`t1` boundary gap, because
-    # clause 4 tests that gap against the same declared maximum.
-    observed_max_gap = max(gaps + [boundary_gap or 0])
+    # The observed maximum includes both boundary legs, because clause 4 tests
+    # them against the same declared maximum.
+    observed_max_gap = max(gaps + [boundary_gap,
+                                   int((moments[0] - start).total_seconds())])
 
     if achieved < seconds:
         return HysteresisResult("unsatisfied", "duration-not-met", None)
@@ -324,11 +417,20 @@ def evaluate_hysteresis(*, dimension: Any, unit: Any, condition: Any,
     if observed_max_gap > max_gap:
         return HysteresisResult("unsatisfied", "gap-exceeds-maximum", None)
 
+    evidence = [o.observation_id for o in run]
+    if windowed is not None:
+        # Every observation a windowed verdict inside the interval counted, so
+        # the count at each instant can be recomputed from the citations.
+        counted = {identifier for point, identifiers in windowed[1]
+                   if point >= start for identifier in identifiers}
+        counted.update(evidence)
+        evidence = [o.observation_id for o in selected
+                    if o.observation_id in counted]
     proof = HysteresisProof(
         hysteresis=declared, satisfied_over_seconds=achieved,
         first=run[0].observation_id, last=run[-1].observation_id,
         sample_count=len(run), observed_max_gap_seconds=observed_max_gap,
-        evidence=tuple(o.observation_id for o in run))
+        evidence=tuple(evidence))
     # A transition that cannot show its hysteresis was satisfied is not
     # recordable. Every CHDEG proof element is established above, so this guard
     # is unreachable in correct operation -- it is kept because it is the one
@@ -343,3 +445,7 @@ def evaluate_hysteresis(*, dimension: Any, unit: Any, condition: Any,
         if established.get(field) in (None, "", [], {}):
             return HysteresisResult("unprovable", "proof-incomplete", None)
     return HysteresisResult("satisfied", None, proof)
+
+
+def _moment(observation: Any) -> datetime:
+    return datetime.fromisoformat(observation.observed_at)

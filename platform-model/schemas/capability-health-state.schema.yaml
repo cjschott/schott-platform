@@ -59,6 +59,36 @@ removal_requires: fresh-positive-evidence
 unknown_may_clear_prior_finding: false
 stale_may_support_healthy: false
 
+# ENG-0006 Q-H10-5 (2026-12-26). The state an ESTABLISHED violation of each
+# dimension supports -- an entry condition satisfied with its hysteresis
+# satisfied. Total over the declared dimensions. Performance, resource and
+# execution-failure violations support `degraded`. A violation that proves
+# unreachability supports `unavailable`, and only when every observation
+# establishing it came from a collector other than the subject; otherwise it
+# supports `degraded`. The subject takes the worst of its findings.
+finding_state_by_dimension:
+  availability: unavailable
+  transport-health: unavailable
+  heartbeat-freshness: degraded
+  latency: degraded
+  queue-depth: degraded
+  success-count: degraded
+  failure-count: degraded
+  cpu-utilization: degraded
+  memory-utilization: degraded
+  gpu-utilization: degraded
+  vram-utilization: degraded
+  storage-pressure: degraded
+  collector-freshness: degraded
+unavailable_requires: established-violation-by-a-collector-other-than-the-subject
+# Silence is not unreachability. No liveness policy that would let missing or
+# stale evidence establish `unavailable` is authorised in this release.
+missing_or_stale_evidence_may_establish_unavailable: false
+# A finding is retained, with the state it supported, until its own exit
+# condition satisfies its hysteresis. A dimension that is violating again while
+# a worse prior finding on it is undisproved keeps the worse finding.
+retained_finding_keeps_its_state: true
+
 # Exactly one state supports a positive claim. Everything else is an absence of
 # one, and an absence must never be rendered as reassurance.
 states_supporting_positive_claim:

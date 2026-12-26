@@ -166,6 +166,7 @@ def event(identifier, subject, observation_ids=("CHOBS-000001", "CHOBS-000002"),
     t, i = subject
     body = {"event_id": identifier, "subject_type": t, "subject_id": i,
             "from_state": "healthy", "to_state": "degraded",
+            "transition_basis": "entry-hysteresis",
             "dimension": "latency",
             "entry_condition": {"operator": "gt", "value": "2000"},
             "observed_at": "2026-10-15T09:02:00-05:00",

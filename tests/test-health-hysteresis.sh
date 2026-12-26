@@ -70,7 +70,8 @@ check(CONTINUITY["gap_cause_affects_reset"] is False,
       "the schema says the CAUSE of a gap does not affect the reset")
 check(DEG_SCHEMA["unprovable_transition"] == "refuse",
       "the schema refuses an unprovable transition")
-PROOF_FIELDS = [f for f in DEG_SCHEMA["required_fields"]
+# ENG-0006 Q-H11-1: required by the two hysteresis bases, so conditionally.
+PROOF_FIELDS = [f for f in DEG_SCHEMA["conditionally_required_fields"]
                 if f.startswith("hysteresis")]
 check(PROOF_FIELDS == ["hysteresis", "hysteresis_satisfied_over_seconds",
                        "hysteresis_first_observation_id",
@@ -148,12 +149,14 @@ _UNSET = object()
 
 
 def run(*, dimension="latency", unit=_UNSET, condition=_UNSET,
-        hysteresis=_UNSET, policy=600, observations=(), evaluated_at=_UNSET):
+        aggregation=_UNSET, hysteresis=_UNSET, policy=600, observations=(),
+        evaluated_at=_UNSET):
     return evaluate(
         dimension=dimension,
         unit=DIMENSION_UNITS.get(dimension) if unit is _UNSET else unit,
         condition={"operator": "gt", "value": "2000"} if condition is _UNSET
         else condition,
+        aggregation={"kind": "instant"} if aggregation is _UNSET else aggregation,
         hysteresis=hyst() if hysteresis is _UNSET else hysteresis,
         freshness_policy_seconds=policy,
         observations=observations,
@@ -604,6 +607,197 @@ check(any(".conditions" in line for line in imports),
       "the hysteresis evaluator depends on the condition evaluator, as A5 declares")
 check(not any("freshness" in line for line in imports),
       "and not on the freshness evaluator")
+
+# --- Q-H10-4: the declared aggregation, and freshness where it is relied on ----
+print("--- Q-H10-4: the schema declares the continuity semantics ---")
+check(CONTINUITY.get("violation_required_by_aggregation")
+      == {"instant": "every-usable-observation-in-interval",
+          "windowed_count": "declared-condition-at-every-instant-of-interval"},
+      "the schema says what must hold under each aggregation")
+check(CONTINUITY.get("usable_observation_freshness_judged_at")
+      == "each-instant-the-observation-supports",
+      "the schema judges an observation's freshness at the instants it supports")
+check(CONTINUITY.get("interval_end_requires_fresh_evidence") is True,
+      "the schema requires fresh evidence at the end of the interval")
+check(CONTINUITY.get("duration_bounded_by_freshness_policy") is False,
+      "the schema imposes no universal duration <= freshness bound")
+
+print("--- Q-H10-4: a duration longer than the freshness policy is reachable ---")
+# The canonical shape that could never degrade before: a 60s policy and a 120s
+# duration. Every instant of the interval is supported by an observation that
+# was fresh there, so continuity is shown.
+long_run = [obs(age=a, value="3000") for a in (150, 120, 90, 60, 30, 0)]
+result = run(observations=long_run, policy=60,
+             hysteresis=hyst(seconds=120, max_gap=30, min_samples=3))
+check(result.outcome == "satisfied",
+      "a 150s run under a 60s policy satisfies a 120s duration")
+check(result.proof.hysteresis_satisfied_over_seconds == 150
+      and result.proof.hysteresis_sample_count == 6,
+      "and the proof spans the whole run, older than the policy included")
+# A gap wider than the policy leaves instants with no fresh evidence: the
+# condition is unknown there, which breaks continuity exactly as a gap does,
+# even though the gap is within max_gap.
+sparse_fresh = [obs(age=a, value="3000") for a in (150, 100, 50, 0)]
+result = run(observations=sparse_fresh, policy=40,
+             hysteresis=hyst(seconds=120, max_gap=60, min_samples=2))
+check(result.outcome == "unsatisfied" and result.reason == "duration-not-met",
+      "a gap longer than the policy resets continuity though it is within max_gap")
+check(run(observations=sparse_fresh, policy=50,
+          hysteresis=hyst(seconds=120, max_gap=60, min_samples=2)).outcome
+      == "satisfied",
+      "the same run with gaps within the policy is satisfied (boundary inclusive)")
+# The end of the interval still needs evidence fresh at t1.
+result = run(observations=[obs(age=a, value="3000") for a in (150, 120, 90, 61)],
+             policy=60, hysteresis=hyst(seconds=60, max_gap=90, min_samples=1))
+check(result.outcome == "unprovable" and result.reason == "no-candidate-interval",
+      "a run whose newest observation is older than the policy reaches nothing")
+# Recovery is the same rule over the exit condition.
+exit_run = [obs(age=a, value="900") for a in (150, 120, 90, 60, 30, 0)]
+result = run(observations=long_run[:1] + exit_run, policy=60,
+             condition={"operator": "le", "value": "1500"},
+             hysteresis=hyst(seconds=120, max_gap=30, min_samples=3))
+check(result.outcome == "satisfied",
+      "an exit longer than the policy is reachable too")
+
+FAILURE_WINDOW = {"kind": "windowed_count", "window_seconds": 300, "min_samples": 1}
+
+
+def failures_at(*ages):
+    return [obs(age=a, value="1", dimension="failure-count") for a in ages]
+
+
+def windowed(observations, *, condition=None, hysteresis=None, policy=300,
+             aggregation=None, evaluated_at=_UNSET):
+    return run(dimension="failure-count", observations=observations,
+               condition=condition or {"operator": "gt", "value": "3"},
+               aggregation=aggregation or FAILURE_WINDOW, policy=policy,
+               hysteresis=hysteresis or hyst(seconds=600, max_gap=60, min_samples=2),
+               evaluated_at=evaluated_at)
+
+
+print("--- Q-H10-4: windowed entry is judged on the count, not on each '1' ---")
+dense = failures_at(*range(900, -1, -30))
+result = windowed(dense)
+check(result.outcome == "satisfied",
+      "sustained failures every 30s satisfy gt-3 over 600s: the count, not a single "
+      "observation, is what violates")
+first = next(o for o in dense if o.observed_at == stamp(-810))
+check(result.proof.hysteresis_first_observation_id == first.observation_id,
+      "the interval starts where the count first exceeded 3: the fourth failure")
+check(result.proof.hysteresis_satisfied_over_seconds == 810,
+      "and runs 810s, from that failure to the instant")
+check(result.proof.hysteresis_sample_count == 28,
+      "the coverage counts the observations inside the interval")
+check({o.observation_id for o in dense[:3]} <= set(result.proof.derived_from_observation_ids),
+      "the evidence also cites the earlier failures the window counted, so every "
+      "count in the interval is recomputable")
+check(list(result.proof.derived_from_observation_ids)
+      == [o.observation_id for o in dense],
+      "the evidence is in observation order")
+check(windowed(dense).proof.to_dict() == result.proof.to_dict(),
+      "windowed evaluation is deterministic")
+result = windowed(failures_at(*range(400, -1, -30)))
+check(result.outcome == "unsatisfied" and result.reason == "duration-not-met",
+      "a violation sustained for less than the duration is not established")
+result = windowed(failures_at(*range(900, -1, -90)))
+check(result.outcome != "satisfied",
+      "sparse failures 90s apart never establish a 600s violation under a 60s "
+      "maximum gap")
+result = windowed(failures_at(*range(900, -1, -90)),
+                  hysteresis=hyst(seconds=600, max_gap=120, min_samples=2))
+check(result.outcome == "unprovable",
+      "failures 90s apart hold the count at 3 or 4, so gt-3 is not held at the "
+      "instant: there is no interval to judge")
+
+print("--- Q-H10-4: delayed observations ---")
+# Two failures persisted late leave a 90s hole when the instant is first
+# evaluated; the same evaluation over the completed history is satisfied. The
+# function judges observed time, not persistence time.
+holed = [o for o in dense if o.observed_at not in (stamp(-300), stamp(-270))]
+result = windowed(holed)
+check(result.outcome == "unsatisfied" and result.reason == "duration-not-met",
+      "before the delayed failures arrive, the gap resets the interval")
+check(windowed(holed + [o for o in dense if o not in holed]).outcome == "satisfied",
+      "with the delayed failures present, the interval is continuous")
+
+print("--- Q-H10-4: expired observations ---")
+result = windowed(failures_at(*range(1500, 900, -30)))
+check(result.outcome == "unprovable" and result.reason == "no-candidate-interval",
+      "a burst that ended longer ago than the policy supports no current interval")
+result = windowed(dense, policy=60)
+check(result.outcome == "unprovable",
+      "a policy shorter than the window counts only fresh failures: two in any "
+      "60s, never more than three")
+
+print("--- Q-H10-4: rolling-window boundaries ---")
+edge = failures_at(300, 200, 100, 50)
+result = windowed(edge, hysteresis=hyst(seconds=40, max_gap=100, min_samples=1))
+check(result.outcome == "satisfied",
+      "a failure exactly window_seconds old is still counted (start-inclusive)")
+check(result.proof.hysteresis_satisfied_over_seconds == 50,
+      "the interval starts at the fourth failure, not at the first")
+result = windowed(failures_at(301, 200, 100, 50),
+                  hysteresis=hyst(seconds=40, max_gap=100, min_samples=1))
+check(result.outcome == "unprovable",
+      "one second older and it has left the window: the count is 3")
+result = windowed(failures_at(200, 100, 50, 0),
+                  hysteresis=hyst(seconds=40, max_gap=100, min_samples=1))
+check(result.outcome == "unprovable",
+      "a failure at the instant itself is not yet counted (end-exclusive)")
+result = windowed(failures_at(200, 100, 50, 0),
+                  hysteresis=hyst(seconds=40, max_gap=100, min_samples=1),
+                  evaluated_at=stamp(1))
+check(result.outcome == "unsatisfied" and result.reason == "duration-not-met",
+      "one second later the count is 4, but the interval is one second long")
+result = windowed(failures_at(200, 100, 50, 0),
+                  hysteresis=hyst(seconds=1, max_gap=100, min_samples=1),
+                  evaluated_at=stamp(1))
+check(result.outcome == "satisfied"
+      and result.proof.hysteresis_satisfied_over_seconds == 1,
+      "and satisfies a one-second duration")
+
+print("--- Q-H10-4: a window exit is an instant where the count changes ---")
+# A 60s window inside a 600s policy: the count falls when a failure leaves the
+# WINDOW, long before it leaves the policy. le-2 holds from the instant the
+# 140s-old failure left the window (80s ago), not from the next observation.
+result = windowed(failures_at(140, 115, 110, 50), condition={"operator": "le", "value": "2"},
+                  aggregation={"kind": "windowed_count", "window_seconds": 60, "min_samples": 1},
+                  policy=600, hysteresis=hyst(seconds=10, max_gap=300, min_samples=1))
+check(result.outcome == "satisfied"
+      and result.proof.hysteresis_satisfied_over_seconds == 80,
+      "the interval starts where a failure left the window: 80s, not 50s")
+
+print("--- Q-H10-4: windowed exit and recovery ---")
+# Failures every 150s keep a 300s window at two: le-2 holds throughout.
+low_rate = failures_at(*range(1200, -1, -150))
+result = windowed(low_rate, condition={"operator": "le", "value": "2"},
+                  hysteresis=hyst(seconds=600, max_gap=200, min_samples=2))
+check(result.outcome == "satisfied",
+      "a low failure rate proves a windowed exit, so recovery is reachable")
+result = windowed(low_rate, condition={"operator": "le", "value": "2"},
+                  hysteresis=hyst(seconds=600, max_gap=100, min_samples=2))
+check(result.outcome != "satisfied",
+      "the same exit under a maximum gap narrower than the failure spacing is not")
+# No failures at all: the count is below min_samples, so the exit condition is
+# unknown and cannot be proven. Absence of failure is not health (ADR-0013).
+result = windowed(failures_at(1500, 1470, 1440), condition={"operator": "le", "value": "2"},
+                  hysteresis=hyst(seconds=600, max_gap=200, min_samples=2))
+check(result.outcome == "unprovable",
+      "silence proves no windowed exit (returned as Q-H10-6)")
+
+print("--- Q-H10-4: the aggregation is required and validated ---")
+refuses("a missing aggregation is refused",
+        observations=violating_run(5), aggregation={})
+refuses("a percentile aggregation is refused",
+        observations=violating_run(5), aggregation={"kind": "p95"})
+refuses("a windowed aggregation without min_samples is refused",
+        dimension="failure-count", condition={"operator": "gt", "value": "3"},
+        aggregation={"kind": "windowed_count", "window_seconds": 300},
+        observations=failures_at(30, 0))
+signature = inspect.signature(evaluate)
+check("aggregation" in signature.parameters
+      and signature.parameters["aggregation"].default is inspect.Parameter.empty,
+      "aggregation is a required parameter with no default")
 
 print()
 if failures:

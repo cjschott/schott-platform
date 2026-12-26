@@ -180,6 +180,7 @@ VALID = {
         "subject_id": "CINST-000007",
         "from_state": "healthy",
         "to_state": "degraded",
+        "transition_basis": "entry-hysteresis",
         "dimension": "latency",
         "entry_condition": {"operator": "gt", "value": "2000"},
         "observed_at": "2026-10-13T09:02:00-05:00",
@@ -400,6 +401,44 @@ for family in FAMILIES:
     payload["subject_type"] = "fabric-node"
     refuses(family, payload, f"{family} refuses an undeclared subject type")
 
+# ENG-0006 Q-H11-1. A CHDEG's states are bound to its basis, so a state swapped
+# into the valid fixture is given the evidence its move needs, from the basis
+# that permits the move. Which bases permit what is asserted exhaustively below.
+def chdeg_move(payload, from_state, to_state):
+    payload["from_state"], payload["to_state"] = from_state, to_state
+    findings = ("degraded", "unavailable")
+    if to_state in findings and from_state != "unavailable":
+        payload["transition_basis"] = "entry-hysteresis"
+    elif from_state in findings:
+        payload["transition_basis"] = "exit-hysteresis"
+        payload["exit_condition"] = {"operator": "le", "value": "1500"}
+    else:
+        basis = "current-evidence" if to_state == "healthy" else "evidence-insufficient"
+        payload["transition_basis"] = basis
+        for field in ("dimension", "entry_condition", "exit_condition",
+                      *SCHEMA["capability-degradation-event"]["hysteresis_proof_fields"]):
+            payload.pop(field, None)
+        if basis == "evidence-insufficient":
+            payload["reason"] = "no usable observation within the freshness policy"
+    return payload
+
+
+# One permitted move for each state on each side, so a swapped member is
+# tested for acceptance rather than for its basis.
+CHDEG_MOVE_FROM = {"unknown": ("unknown", "degraded"),
+                   "unmonitored": ("unmonitored", "degraded"),
+                   "insufficient-policy": ("insufficient-policy", "degraded"),
+                   "healthy": ("healthy", "degraded"),
+                   "degraded": ("degraded", "unavailable"),
+                   "unavailable": ("unavailable", "healthy")}
+CHDEG_MOVE_TO = {"unknown": ("healthy", "unknown"),
+                 "unmonitored": ("healthy", "unmonitored"),
+                 "insufficient-policy": ("healthy", "insufficient-policy"),
+                 "healthy": ("unknown", "healthy"),
+                 "degraded": ("healthy", "degraded"),
+                 "unavailable": ("healthy", "unavailable")}
+
+
 print("--- every closed enumeration is enforced ---")
 for family in FAMILIES:
     for field, permitted in enums(family).items():
@@ -432,6 +471,21 @@ for family in FAMILIES:
             if field == "state" and member == "unmonitored":
                 payload["envelope_id"] = None
                 payload["envelope_version"] = None
+            if family == "capability-degradation-event" and \
+                    field in ("from_state", "to_state"):
+                if member == "withheld":
+                    # No basis records a move into or out of `withheld`: it
+                    # has no producer (D1). Refused, and asserted below.
+                    continue
+                pair = (CHDEG_MOVE_FROM if field == "from_state"
+                        else CHDEG_MOVE_TO)[member]
+                chdeg_move(payload, *pair)
+            if family == "capability-degradation-event" and field == "transition_basis":
+                pair = {"entry-hysteresis": ("healthy", "degraded"),
+                        "exit-hysteresis": ("degraded", "healthy"),
+                        "current-evidence": ("unknown", "healthy"),
+                        "evidence-insufficient": ("healthy", "unknown")}[member]
+                chdeg_move(payload, *pair)
             rejected = None
             try:
                 parse(family, payload)
@@ -1631,6 +1685,149 @@ for banned_name in ("evaluate", "derive", "compute_state", "freshness_of",
                     "hysteresis_satisfied", "subtract"):
     check(not hasattr(H, banned_name),
           f"the records module exposes no {banned_name}()")
+
+
+# --- ENG-0006 Q-H11-1: transition_basis ------------------------------------
+print("--- Q-H11-1: the transition bases are the schema's ---")
+CHDEG = SCHEMA["capability-degradation-event"]
+check(tuple(CHDEG["enums"]["transition_basis"]) == H.TRANSITION_BASES
+      == tuple(CHDEG["transition_bases"]),
+      "the module's bases are exactly the schema's, in order")
+check(tuple(CHDEG["hysteresis_proof_fields"]) == H.HYSTERESIS_PROOF_FIELDS,
+      "the module's proof fields are exactly the schema's")
+for basis, rule in CHDEG["transition_bases"].items():
+    check(H.TRANSITION_MOVES[basis] == (tuple(rule["from_states"]),
+                                        tuple(rule["to_states"])),
+          f"{basis}: the permitted moves are exactly the schema's")
+check(not any("withheld" in rule["from_states"] + rule["to_states"]
+              for rule in CHDEG["transition_bases"].values()),
+      "no basis moves into or out of withheld")
+check(all(set(rule["from_states"]) & {"degraded", "unavailable"} == set()
+          or basis == "entry-hysteresis" or basis == "exit-hysteresis"
+          for basis, rule in CHDEG["transition_bases"].items()),
+      "only a hysteresis basis may leave a finding")
+check(CHDEG["proof_substitution"] == "forbidden",
+      "the schema forbids substituting a proof")
+
+DEG_STATES = list(enums("capability-degradation-event")["from_state"])
+PROOF = {f: VALID["capability-degradation-event"][f] for f in H.HYSTERESIS_PROOF_FIELDS}
+
+
+def event_for(basis, from_state, to_state):
+    payload = copy.deepcopy(VALID["capability-degradation-event"])
+    payload.update(from_state=from_state, to_state=to_state, transition_basis=basis)
+    if basis == "exit-hysteresis":
+        payload.pop("entry_condition")
+        payload["exit_condition"] = {"operator": "le", "value": "1500"}
+    elif basis not in H.HYSTERESIS_BASES:
+        for field in ("dimension", "entry_condition", *H.HYSTERESIS_PROOF_FIELDS):
+            payload.pop(field)
+        if basis == "evidence-insufficient":
+            payload["reason"] = "no usable observation within the freshness policy"
+    return payload
+
+
+print("--- Q-H11-1: every state pair under every basis ---")
+permitted_seen = 0
+for basis in H.TRANSITION_BASES:
+    sources, targets = CHDEG["transition_bases"][basis]["from_states"], \
+        CHDEG["transition_bases"][basis]["to_states"]
+    wrong = []
+    for from_state in DEG_STATES:
+        for to_state in DEG_STATES:
+            expected = (from_state in sources and to_state in targets
+                        and from_state != to_state)
+            try:
+                parse("capability-degradation-event",
+                      event_for(basis, from_state, to_state))
+                accepted = True
+            except E.HealthRecordError:
+                accepted = False
+            if accepted != expected:
+                wrong.append((from_state, to_state))
+            permitted_seen += accepted
+    check(not wrong, f"{basis}: accepts exactly its permitted moves (wrong: {wrong})")
+check(permitted_seen == sum(
+    len([(f, t) for f in r["from_states"] for t in r["to_states"] if f != t])
+    for r in CHDEG["transition_bases"].values()),
+      "the accepted moves are exactly the schema's, counted")
+
+print("--- Q-H11-1: evidence loss can never record a cleared finding ---")
+for from_state in ("degraded", "unavailable"):
+    for to_state in ("unknown", "unmonitored", "insufficient-policy", "healthy"):
+        for basis in ("current-evidence", "evidence-insufficient"):
+            refuses("capability-degradation-event",
+                    event_for(basis, from_state, to_state),
+                    f"{from_state} -> {to_state} under {basis} is refused")
+for basis in H.TRANSITION_BASES:
+    for pair in (("withheld", "unknown"), ("healthy", "withheld"),
+                 ("degraded", "withheld"), ("withheld", "degraded")):
+        refuses("capability-degradation-event", event_for(basis, *pair),
+                f"{pair[0]} -> {pair[1]} under {basis} is refused")
+for basis, pair in (("entry-hysteresis", ("degraded", "degraded")),
+                    ("evidence-insufficient", ("unknown", "unknown"))):
+    try:
+        parse("capability-degradation-event", event_for(basis, *pair))
+        check(False, f"an unchanged state under {basis} is refused")
+    except E.HealthRecordError as error:
+        check(error.detail == "unchanged-state",
+              f"an unchanged state under {basis} is refused as unchanged-state")
+
+print("--- Q-H11-1: a hysteresis basis requires its whole proof ---")
+for basis, pair in (("entry-hysteresis", ("healthy", "degraded")),
+                    ("exit-hysteresis", ("degraded", "healthy"))):
+    condition = "entry_condition" if basis == "entry-hysteresis" else "exit_condition"
+    for field in ("dimension", condition, *H.HYSTERESIS_PROOF_FIELDS):
+        payload = event_for(basis, *pair)
+        payload.pop(field)
+        refuses("capability-degradation-event", payload,
+                f"{basis} without {field} is refused")
+        payload = event_for(basis, *pair)
+        payload[field] = None
+        refuses("capability-degradation-event", payload,
+                f"{basis} with a null {field} is refused")
+    payload = event_for(basis, *pair)
+    payload["derived_from_observation_ids"] = []
+    refuses("capability-degradation-event", payload,
+            f"{basis} citing nothing is refused")
+payload = event_for("exit-hysteresis", "degraded", "healthy")
+payload["entry_condition"] = {"operator": "gt", "value": "2000"}
+check(parse("capability-degradation-event", payload).exit_condition is not None,
+      "an exit may also quote the entry condition")
+
+print("--- Q-H11-1: a non-hysteresis basis carries no fabricated proof ---")
+for basis, pair in (("current-evidence", ("unknown", "healthy")),
+                    ("evidence-insufficient", ("healthy", "unknown"))):
+    record = parse("capability-degradation-event", event_for(basis, *pair))
+    check(all(getattr(record, f, None) is None for f in H.HYSTERESIS_PROOF_FIELDS),
+          f"{basis} is recordable with no proof at all")
+    extras = {"dimension": "latency",
+              "entry_condition": {"operator": "gt", "value": "2000"},
+              "exit_condition": {"operator": "le", "value": "1500"}, **PROOF}
+    for field, value in extras.items():
+        payload = event_for(basis, *pair)
+        payload[field] = copy.deepcopy(value)
+        refuses("capability-degradation-event", payload,
+                f"{basis} carrying {field} is refused")
+payload = event_for("current-evidence", "unknown", "healthy")
+payload["derived_from_observation_ids"] = []
+refuses("capability-degradation-event", payload,
+        "current-evidence citing nothing is refused: a positive claim cites")
+payload = event_for("evidence-insufficient", "healthy", "unknown")
+payload["derived_from_observation_ids"] = []
+check(parse("capability-degradation-event", payload).derived_from_observation_ids == (),
+      "evidence-insufficient may cite nothing")
+payload.pop("reason")
+refuses("capability-degradation-event", payload,
+        "evidence-insufficient without a reason is refused")
+payload["reason"] = ""
+refuses("capability-degradation-event", payload,
+        "evidence-insufficient with a blank reason is refused")
+for bad in ("entry", "ENTRY-HYSTERESIS", "inert", "", None, 1):
+    payload = copy.deepcopy(VALID["capability-degradation-event"])
+    payload["transition_basis"] = bad
+    refuses("capability-degradation-event", payload,
+            f"a transition_basis of {bad!r} is refused")
 
 print()
 if failures:

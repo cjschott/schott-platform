@@ -8,10 +8,21 @@ Health authority: it imports no Health module, writes no record, allocates
 nothing and decides nothing about attribution. Stage 2
 (`tools.health.outcomes`) does that, as the Health service identity.
 
-**The fingerprint** (ruling on Q-H8-1) is `sha256:` and the hex SHA-256 of the
-complete CRES record, exactly as read and validated, under
-`kyri-strict-canonical-json/v1`. Nothing is coerced into it: a record holding
-a value that canonical JSON cannot represent is refused, never stringified.
+**The fingerprint** (rulings on Q-H8-1 and Q-H13-2) is `sha256:` and the hex
+SHA-256 of the preimage `kyri-cres-fingerprint/v1`: the complete CRES record,
+exactly as read and validated, with one declared, typed rendering, under
+`kyri-strict-canonical-json/v1`.
+
+  * `recorded_at` must be a `datetime` carrying a UTC offset -- the type the
+    Capability writer stores and YAML reads back -- and is rendered as that
+    instant in UTC, `YYYY-MM-DDTHH:MM:SS.ffffffZ`, always six fractional
+    digits. Two representations of the same instant therefore share a
+    fingerprint; two instants never do. Anything else in `recorded_at` -- a
+    string, a date, a naive datetime, null -- is refused as
+    `recorded-at-invalid`.
+  * Nothing else is rendered: any other value canonical JSON cannot represent
+    is refused as `source-not-canonical`, never stringified.
+
 It identifies the source content; it does not authenticate it.
 
 **The trust limit, stated plainly.** CRES and CINV are written by the
@@ -23,12 +34,15 @@ collector read the CRES whose canonical bytes hash to F".
 **Each line** is one canonical JSON object:
 
   {"kind": "outcome", "capability_result_id", "invocation_record_id",
-   "instance_id", "outcome_class", "reason", "ended_at", "source_fingerprint"}
+   "instance_id", "outcome_class", "reason", "result_admitted", "ended_at",
+   "source_fingerprint"}
   {"kind": "refusal", "capability_result_id", "code"}
 
 Values are copied from the records, never interpreted: `ended_at` may be null,
 and an outcome class this stage does not recognise is passed on for stage 2 to
-refuse.
+refuse. `result_admitted` states only whether the CRES carries a governed
+result digest, which the Capability writer sets exactly when T14 admitted a
+result (ruling on Q-H13-4); stage 2 decides what follows from it.
 """
 
 from __future__ import annotations
@@ -38,6 +52,7 @@ import os
 import re
 import stat
 import sys
+from datetime import datetime, timezone
 from typing import Any, Iterator, Mapping
 
 from tools.capability.records import (INVOCATION_FIELDS, INVOCATION_KIND,
@@ -46,15 +61,27 @@ from tools.capability.records import (INVOCATION_FIELDS, INVOCATION_KIND,
 from tools.capability.store import CapabilityError, CapabilityStore
 from tools.common.canonical_json import CanonicalJSONError, serialise
 
-__all__ = ["FACT_FIELDS", "STAGE1_REFUSALS", "read_outcomes", "main"]
+__all__ = ["FACT_FIELDS", "FINGERPRINT_PREIMAGE", "STAGE1_REFUSALS",
+           "fingerprint_preimage", "read_outcomes", "main"]
 
 FACT_FIELDS = ("capability_result_id", "invocation_record_id", "instance_id",
-               "outcome_class", "reason", "ended_at", "source_fingerprint")
+               "outcome_class", "reason", "result_admitted", "ended_at",
+               "source_fingerprint")
 
 STAGE1_REFUSALS = frozenset({
-    "result-unreadable", "result-malformed", "source-not-canonical",
-    "invocation-unreadable", "invocation-malformed",
+    "result-unreadable", "result-malformed", "recorded-at-invalid",
+    "source-not-canonical", "invocation-unreadable", "invocation-malformed",
 })
+
+# The versioned name of the fingerprint preimage below. A change to what is
+# rendered, or how, is a new version, never an edit of this one.
+FINGERPRINT_PREIMAGE = "kyri-cres-fingerprint/v1"
+RECORDED_AT_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+# The Capability writer's governed result digest (`evidence._digest_shaped`),
+# restated because this package may not import `evidence`; the suite asserts
+# they agree.
+RESULT_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 # The Fabric's capability-instance identity (`tools.fabric.identifiers`),
 # restated because this package may not import the Fabric; the suite asserts
@@ -71,6 +98,30 @@ def _shape(record: Mapping[str, Any], fields: tuple, kind: str,
 def _refusal(identifier: str, code: str) -> dict[str, Any]:
     assert code in STAGE1_REFUSALS
     return {"kind": "refusal", "capability_result_id": identifier, "code": code}
+
+
+def _recorded_at(value: Any) -> str | None:
+    """`recorded_at` rendered for the preimage, or None when it is not the
+    writer's type. `type(...) is datetime` rather than `isinstance`, so a date
+    or any subclass is refused, not rendered."""
+    if type(value) is not datetime or value.utcoffset() is None:
+        return None
+    return value.astimezone(timezone.utc).strftime(RECORDED_AT_FORMAT)
+
+
+def fingerprint_preimage(result: Mapping[str, Any]) -> bytes | str:
+    """The canonical bytes of `kyri-cres-fingerprint/v1`, or the refusal code."""
+    rendered = _recorded_at(result.get("recorded_at"))
+    if rendered is None:
+        return "recorded-at-invalid"
+    try:
+        return serialise({**result, "recorded_at": rendered})
+    except CanonicalJSONError:
+        return "source-not-canonical"
+
+
+def _admitted(digest: Any) -> bool:
+    return isinstance(digest, str) and RESULT_DIGEST.fullmatch(digest) is not None
 
 
 def _result_ids(store: CapabilityStore) -> list[str]:
@@ -95,10 +146,9 @@ def read_outcomes(store: CapabilityStore) -> Iterator[dict[str, Any]]:
                 or not invocation_pattern.fullmatch(result["invocation_record_id"]):
             yield _refusal(identifier, "result-malformed")
             continue
-        try:
-            canonical = serialise(result)
-        except CanonicalJSONError:
-            yield _refusal(identifier, "source-not-canonical")
+        canonical = fingerprint_preimage(result)
+        if isinstance(canonical, str):
+            yield _refusal(identifier, canonical)
             continue
         try:
             invocation = store.read_record(INVOCATION_KIND,
@@ -120,6 +170,7 @@ def read_outcomes(store: CapabilityStore) -> Iterator[dict[str, Any]]:
             "instance_id": instance,
             "outcome_class": result["outcome_class"],
             "reason": result["reason"],
+            "result_admitted": _admitted(result["result_digest"]),
             "ended_at": result["ended_at"],
             "source_fingerprint": "sha256:" + hashlib.sha256(canonical).hexdigest(),
         }
