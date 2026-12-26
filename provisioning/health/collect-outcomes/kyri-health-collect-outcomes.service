@@ -1,0 +1,50 @@
+# ENG-0006-H13. The execution-outcome collector, one-shot.
+# NOT INSTALLED. Committed for review and fixture testing only. Intended as
+# /etc/systemd/system/kyri-health-collect-outcomes.service, root:root 0644.
+# No timer is defined: a schedule is a separate operator authorisation.
+#
+# Root starts only the launcher, which drops each stage to its own identity.
+# Root keeps exactly what that needs: CAP_SETUID and CAP_SETGID to change
+# identity and clear groups, and CAP_SETPCAP to empty each child's bounding
+# set. Without CAP_SETPCAP, `setpriv --bounding-set=-all` fails and neither
+# stage starts (found by the ENG-0006 H10/H13 completion review).
+
+[Unit]
+Description=Kyri Health execution-outcome collection (one-shot)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/libexec/kyri-health-collect-outcomes
+WorkingDirectory=/
+UMask=0077
+
+# The Capability store is read-only to both stages; only the Health store is
+# writable, and file ownership decides which stage may write it.
+ProtectSystem=strict
+ReadOnlyPaths=/data/kyri/capability-runtime
+ReadWritePaths=/var/lib/kyri/health
+InaccessiblePaths=-/var/lib/kyri/fabric -/var/lib/kyri/trust -/var/lib/kyri/implementation-authority -/var/lib/kyri/health-approvals
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native

@@ -54,7 +54,8 @@ collect_targets() {
               "${ROOT}"/provisioning/execution/*.sh \
               "${ROOT}"/provisioning/artifacts/*.sh \
               "${ROOT}"/provisioning/evidence/*.sh \
-              "${ROOT}"/provisioning/health/*.sh; do
+              "${ROOT}"/provisioning/health/*.sh \
+              "${ROOT}"/provisioning/health/collect-outcomes/kyri-health-collect-outcomes; do
     [[ -f "${path}" ]] && found+=("${path}")
   done
   printf '%s\n' "${found[@]}"

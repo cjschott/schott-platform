@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# kyri-health-collect-outcomes -- ENG-0006-H13 production launcher.
+#
+# NOT INSTALLED. Committed for review and fixture testing only; no installer
+# references it. Intended as /usr/libexec/kyri-health-collect-outcomes,
+# root:root 0755, started by kyri-health-collect-outcomes.service.
+#
+# Runs the two stages of the execution-outcome collector, each under its own
+# identity, joined by one anonymous pipe that this root process creates before
+# either child exists:
+#
+#   stage 1  as the Capability store's owner: reads CRES and CINV, writes facts
+#   stage 2  as kyri-health: attributes and ingests through observation intake
+#
+# Each child is started by `setpriv` with its supplementary groups cleared, no
+# new privileges, and empty inheritable, ambient and bounding capability sets;
+# the change from root to a non-root UID clears its permitted and effective
+# sets. Each child's environment is replaced by `env -i`. Stage 1 holds only
+# the pipe's write end and /dev/null on stdin; stage 2 holds only the read end.
+# The accounts are named, and resolved by root from the system account
+# database; this script takes no argument and reads no other input.
+#
+# `pipefail`: either stage's failure fails the unit. A partial run leaves only
+# complete, independent observations, and a re-run replays them (see
+# acceptance-procedure.md, "Partial ingestion").
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+umask 077
+cd /
+
+readonly CAPABILITY_USER=cschott
+readonly HEALTH_USER=kyri-health
+readonly STAGE1=/usr/libexec/kyri-health-collect-stage1
+readonly STAGE2=/usr/libexec/kyri-health-collect-stage2
+readonly DROP=(--clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all
+               --bounding-set=-all)
+
+refuse() {
+  printf 'kyri-health-collect-outcomes: refused: %s\n' "$1" >&2
+  exit 2
+}
+
+[[ "$(id -u)" == 0 ]] || refuse "not-root"
+for account in "${CAPABILITY_USER}" "${HEALTH_USER}"; do
+  uid="$(id -u -- "${account}" 2>/dev/null)" || refuse "identity-absent"
+  [[ "${uid}" != 0 ]] || refuse "identity-is-root"
+done
+[[ "$(id -u -- "${CAPABILITY_USER}")" != "$(id -u -- "${HEALTH_USER}")" ]] \
+  || refuse "identities-not-distinct"
+
+env -i PATH="${PATH}" LC_ALL=C \
+  setpriv --reuid="${CAPABILITY_USER}" --regid="${CAPABILITY_USER}" "${DROP[@]}" \
+  -- "${STAGE1}" </dev/null \
+| env -i PATH="${PATH}" LC_ALL=C \
+  setpriv --reuid="${HEALTH_USER}" --regid="${HEALTH_USER}" "${DROP[@]}" \
+  -- "${STAGE2}"
