@@ -86,7 +86,7 @@ BRANCH="arch/eng-0006-health-runtime"
 # The reviewed commit carrying the runtime. Pinned, never HEAD, and not an
 # argument: a ceremony whose source revision is caller-supplied pins nothing.
 # This script's own commit is necessarily later than the bytes it installs.
-COMMIT="7cfee992dc136712cc51f443b6ab820bf4333b0b"
+COMMIT="92b4a81ffeb42306a26040a5e5cacaf238f8c884"
 
 SERVICE_USER="kyri-health"
 SERVICE_HOME="/nonexistent"
@@ -115,10 +115,10 @@ MATRIX=(
 "tools/health/conditions.py|/usr/lib/kyri/health/tools/health/conditions.py|0444|64f49703f4aeffbf6c084f02af73714acd8c19110011d96b556eccdede9a7cfd"
 "tools/health/errors.py|/usr/lib/kyri/health/tools/health/errors.py|0444|323d50507522171dc1c88ff41f6bb6421e24b9a3c97759e007251403346d3e29"
 "tools/health/freshness.py|/usr/lib/kyri/health/tools/health/freshness.py|0444|72fe86b0db22d4388b89d18c26a60044b849e78ce7682247760295a634048f7b"
-"tools/health/hysteresis.py|/usr/lib/kyri/health/tools/health/hysteresis.py|0444|e01fc80ac5cdac92ef230d7f3af77322a799ad8ca699c6aa7260ed2f6bc4454f"
+"tools/health/hysteresis.py|/usr/lib/kyri/health/tools/health/hysteresis.py|0444|009dc370f82efbbe5c6b836c382ebc1859e18ade6316e834952cc213d4f726e4"
 "tools/health/ingest.py|/usr/lib/kyri/health/tools/health/ingest.py|0444|e5596f00a6ff24fcafff8d1e70415e61ac2a8808c99228d59c062e62c5673d47"
 "tools/health/operator.py|/usr/lib/kyri/health/tools/health/operator.py|0444|f6af67c5c93aeb6f774d00b73d8c694fffe78164e3a388c46a3a7ccc6c7598ee"
-"tools/health/records.py|/usr/lib/kyri/health/tools/health/records.py|0444|24b56b5b094e6918cee432952df5f0bd994cb0e18833d3e3d2c89edd02d46ea4"
+"tools/health/records.py|/usr/lib/kyri/health/tools/health/records.py|0444|543ef547f75e08aa06016eb9f5bb316b66747a53671bd926d68924e649d205d4"
 "tools/health/store.py|/usr/lib/kyri/health/tools/health/store.py|0444|cb6c27d2d3e4a149c716d218ffb1684f4c0ebef752222904b77d54b4a95d4a22"
 "provisioning/health/kyri-health-approve.py|/usr/libexec/kyri-health-approve|0555|3e13df9d6a8b48339268bb6a31505862b2baa85afd058c7491829ee60e8bb5c7"
 "provisioning/health/kyri-health-ingest.py|/usr/libexec/kyri-health-ingest|0555|beefcec648f12097a0ed1629f63b63858633d5879dd77b18227ab99dd54cf61b"
