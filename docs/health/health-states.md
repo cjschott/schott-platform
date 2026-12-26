@@ -15,6 +15,13 @@ Seven states. **`unknown` is the default.**
 | `unavailable` | Not responding, or heartbeat stale beyond its declared threshold. | No | **Removes**, on fresh evidence |
 | `withheld` | Health conclusions are intentionally not asserted or published. | Not a health finding | **Inert** — removes nothing on its own |
 
+Which established violations support `unavailable` is declared per dimension
+(ADR-0013, "Which finding supports which state"): `availability` and
+`transport-health`, on evidence from a collector other than the subject. The
+heartbeat clause needs an authorised liveness policy, and none exists yet. Until
+one does, a heartbeat violation supports `degraded`, and missing or stale
+evidence establishes nothing.
+
 Only **`healthy`** supports a positive claim. Every other state is an absence
 of one, and an absence must never be rendered as reassurance — see
 [unknown health and freshness](unknown-and-freshness.md).

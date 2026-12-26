@@ -45,6 +45,20 @@ operator can recompute the verdict from the record and the cited observations
 without access to the evaluator. These fields were optional, which left an
 unprovable transition writable; they are required now.
 
+**Every transition names its basis** (ADR-0013, Q-H11-1). The fields above are
+what a move **into or out of a finding** carries: `entry-hysteresis` proves the
+entry condition, and `exit-hysteresis` proves the exit condition over the same
+four continuity rules. A move between non-findings has no hysteresis to show and
+none is fabricated:
+
+- `current-evidence` moves an inert state to `healthy` and cites the clear
+  observations.
+- `evidence-insufficient` moves into an inert state with a written reason, and
+  may cite nothing.
+
+A finding can be left only by `exit-hysteresis`, so evidence loss is never
+recorded as recovery.
+
 **A subject's first evaluation is not a transition** and produces no event. There
 is no prior state to move from, and a hysteresis cannot be satisfied over a span
 that does not exist. Re-deriving the same state value also produces no event:

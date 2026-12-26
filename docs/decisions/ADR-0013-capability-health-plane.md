@@ -211,12 +211,28 @@ incompleteness.
 ### Collector identity, and contradicting sources
 
 **An observation names a governed collector, not a free-text source.** Every
-`capability-health-observation` carries a **`collector_id`** drawn from the
-platform's existing closed collector registry, and a **`source_fingerprint`** —
-exactly the two fields the released `observation` schema already requires. An
-unregistered `collector_id` is **refused**. A self-chosen string is not an
-identity: it cannot be weighed against a contradicting one, and it lets a forged
-observation name any origin it likes.
+`capability-health-observation` carries a **`collector_id`** drawn from Health's
+closed collector registry, and a **`source_fingerprint`** — exactly the two
+fields the released `observation` schema already requires. An unregistered
+`collector_id` is **refused**. A self-chosen string is not an identity: it cannot
+be weighed against a contradicting one, and it lets a forged observation name any
+origin it likes.
+
+**The registry is Health's own** (amended 2026-12-26, ruling on Q-H13-3). It is
+`tools/health/collector_registry.py`: a closed, compiled literal, reviewed with
+this ADR, that imports only the standard library and reads nothing. Each
+declaration names the one collection path that writes its identifier, the
+source it reads, the subject types and dimensions it may emit, and its
+versioned fingerprint preimage. Adding a collector is a reviewed change to that
+file and to this ADR; nothing a submitter supplies, and nothing read at run
+time, can add to it. The Observation plane's `tools.collectors` registry is not
+consulted: Health may not import it, and registering a Health collector there
+would mean a plugin that never runs and an orchestrator that would try to run
+it. No Observation-plane plugin is created, and the knowledge orchestrator is
+unchanged.
+
+*The text replaced: "drawn from the platform's existing closed collector
+registry".*
 
 **Membership is necessary, not sufficient** (amended 2026-12-18). The
 authoritative collector set is held by the authorised production collection
@@ -237,9 +253,26 @@ other. It is an unkeyed digest: identical source content yields an identical
 fingerprint, and anyone holding the content can recompute it, so it names
 *what* was collected and authenticates neither the collector nor the source.
 Each collector's preimage is declared in that collector's reviewed
-specification, and no implicit coercion may form part of it. For
-`capability-outcome` (H13) it is the SHA-256 of the complete, validated
-`capability-result` record under `kyri-strict-canonical-json/v1`.
+specification, and no implicit coercion may form part of it.
+
+For `capability-outcome` (H13) the preimage is **`kyri-cres-fingerprint/v1`**
+(amended 2026-12-26, ruling on Q-H13-2): the complete, validated
+`capability-result` record under `kyri-strict-canonical-json/v1`, with exactly
+one declared, typed rendering.
+
+- `recorded_at` must be a `datetime` carrying a UTC offset, which is the type the
+  Capability writer stores and YAML reads back. It is rendered as that instant
+  in UTC, `YYYY-MM-DDTHH:MM:SS.ffffffZ`, always with six fractional digits.
+- Equivalent representations of one instant therefore share a fingerprint: any
+  offset, and any YAML spelling. Two instants never do.
+- A `recorded_at` of any other type (a string, a date, a naive datetime or
+  null) is refused (`recorded-at-invalid`).
+- Every other value canonical JSON cannot represent is refused
+  (`source-not-canonical`), never stringified.
+- The preimage's name travels in each observation's provenance. A change to
+  what is rendered, or how, is a new version, never an edit of this one.
+
+The Capability writer is unchanged.
 
 **Contradicting fresh observations yield `unknown`, never a winner.** Two or more
 fresh observations of the same dimension for the same subject, from different
@@ -320,8 +353,28 @@ inside one operator-authorised, root-installed one-shot unit:
 `completed` result whose output was admitted, `failure-count` for a
 `provider-error`, and nothing for any other class. `cancelled`, which the
 runtime emits nowhere, is refused as unmapped, as the contract translation
-already refuses it, so its first appearance needs a ruling; it never counts. A `completed` result with no
-admitted output (G11-AN's `result-missing`) counts as neither, pending review.
+already refuses it, so its first appearance needs a ruling; it never counts.
+
+**A completed execution without an admitted result is never a success**
+(amended 2026-12-26, ruling on Q-H13-4). `success-count` needs all three: a
+`completed` class, an admitted result (a governed result digest, which the
+writer records exactly when T14 admitted one) and no reason.
+
+A completion without an admitted result could count as a failure only where
+the execution contract attributes the missing result to the capability
+instance. It attributes it to nobody:
+
+- the contract translation presents it as `result-missing`,
+  `serialisation-failure` or `adapter-error`, and names no party;
+- the CRES `reason` cannot tell those three apart.
+
+So it counts as neither. Stage 2 reports it as
+`completed-without-admitted-result`, with the CRES reason beside it
+(`result-missing`, `serialisation-failure`, or `unrecognised`), so it can be
+inspected. Failure attribution is not broadened beyond the contract.
+
+*The text replaced: "A `completed` result with no admitted output (G11-AN's
+`result-missing`) counts as neither, pending review."*
 **`observed_at` is the result's `ended_at`**, the execution's own end; a
 missing or invalid `ended_at` is refused, never replaced by `recorded_at` or
 the current time. Re-collecting the same result replays; a result whose
@@ -333,6 +386,14 @@ with no failure in its window holds fewer than `min_samples` observations and
 is `unknown`. "The collector ran and saw only successes" is distinguishable
 from "the collector did not run" by the `success-count` observations the run
 left, and neither establishes `healthy` through `failure-count`.
+
+**The stages are separated by the filesystem as well as by review.** Stage 1
+imports from its own root-owned library, which holds the Capability store
+reader and no Health module. Stage 2 imports from the Health library, which
+holds no Capability module. Each entrypoint refuses a closure that crossed
+planes. The production launcher and unit are reviewed text, not installed:
+`provisioning/health/collect-outcomes/`, with the acceptance procedure beside
+them.
 
 **The trust limit.** The Capability store's owner writes CRES and runs stage 1,
 so provenance extends to the Capability store and no further. Authenticating
@@ -366,6 +427,13 @@ Seven states. **`unknown` is the default.**
 | `degraded` | Outside the envelope on at least one dimension, still responding. | No |
 | `unavailable` | Not responding, or heartbeat stale beyond its declared threshold. | No |
 | `withheld` | Health conclusions are intentionally not asserted or published for this subject. | Not a health finding |
+
+> **Amended 2026-12-26 (ruling on Q-H10-5).** Which established violations
+> support `unavailable` is declared in "Which finding supports which state"
+> below. The heartbeat clause of `unavailable` needs an explicitly authorised
+> liveness policy, and none is authorised. Until one is, an established
+> `heartbeat-freshness` violation supports `degraded`, and missing or stale
+> evidence establishes nothing.
 
 > **Corrected at ENG-0006-C.** This table previously declared **six** states,
 > omitting `insufficient-policy` — which the Accepted Consequences below already
@@ -481,6 +549,36 @@ capacity on the strength of a first-draft guess is the worse failure, and it is
 the one an operator cannot see, because the route silently narrows. A
 `degraded` finding is therefore made conspicuous and handed to a human.
 
+#### Which finding supports which state
+
+*Added 2026-12-26 (ruling on Q-H10-5).* An **established** violation is an
+entry condition that is satisfied and whose hysteresis is satisfied. The state
+it supports is declared per dimension, in CHSTATE's
+`finding_state_by_dimension`, and that declaration covers every dimension:
+
+| Dimension | An established violation supports |
+|---|---|
+| `availability`, `transport-health` | `unavailable`, when every observation establishing it came from a collector other than the subject; otherwise `degraded` |
+| `latency`, `queue-depth`, the four utilisation dimensions, `storage-pressure`, `success-count`, `failure-count`, `heartbeat-freshness`, `collector-freshness` | `degraded` |
+
+The rules around the table:
+
+- The subject takes the worst of its findings.
+- A subject that reports its own unreachability has, by reporting, been
+  reached, so its own evidence never establishes `unavailable`.
+- **Missing or stale observations never establish `unavailable`.** Silence is
+  not unreachability. No liveness policy that would let it be one is
+  authorised in this release, so a stale heartbeat establishes nothing beyond
+  the measurement it carries.
+- **A finding is retained, with the state it supported, until its own exit
+  condition satisfies its hysteresis.** Where a dimension is violating again
+  while a worse prior finding on it is undisproved, the worse finding stands.
+- A prior state whose findings do not account for its own state is read
+  conservatively: every finding it names carries that state.
+
+Fabric eligibility subtraction is not implemented by this ruling. It remains
+H16's, under the table above.
+
 **"Inert" is a statement about Health, not about eligibility.** A candidate Health
 did not remove may still be ineligible: trust standing, the eligibility
 conditions, quarantine, `availability_intent`, restricted scope and revocation all
@@ -510,6 +608,33 @@ observation exists" — not a state a subject was previously in, so there is not
 to transition from, and a declared hysteresis could not be satisfied over a span
 that does not exist. Re-deriving the **same** state value is a new state record
 and also produces no transition, because nothing transitioned.
+
+#### Every transition names its basis
+
+*Added 2026-12-26 (ruling on Q-H11-1).* A `capability-degradation-event` carries
+a required `transition_basis`. The basis decides which moves are recordable and
+what evidence each must carry. `withheld` has no producer and appears in no
+basis. An unchanged state is not a transition.
+
+| Basis | From | To | Requires | Must not carry | Citations |
+|---|---|---|---|---|---|
+| `entry-hysteresis` | `unknown`, `unmonitored`, `insufficient-policy`, `healthy`, `degraded` | `degraded`, `unavailable` | `dimension`, `entry_condition`, the six-field hysteresis proof | — | non-empty |
+| `exit-hysteresis` | `degraded`, `unavailable` | `healthy`, `unknown`, `insufficient-policy`, `degraded` | `dimension`, `exit_condition`, the proof over the exit condition | — | non-empty |
+| `current-evidence` | `unknown`, `unmonitored`, `insufficient-policy` | `healthy` | — | `dimension`, either condition, any proof field | non-empty: the clear observations |
+| `evidence-insufficient` | `healthy`, `unknown`, `unmonitored`, `insufficient-policy` | `unknown`, `unmonitored`, `insufficient-policy` | a written `reason` | `dimension`, either condition, any proof field | may be empty |
+
+**A move out of a finding is representable only as `exit-hysteresis`.**
+Evidence loss can therefore never be recorded as a cleared finding, and can
+never indirectly restore eligibility. That is the invariant H15 and H16 must
+preserve, enforced on the transition record as well as on the state.
+
+**Nothing is fabricated.** A move between non-findings carries no proof, so it
+is not an unprovable transition but a different basis. A proof, dimension or
+condition on such a record would claim a judgement nobody made, and is refused.
+`unprovable_transition: refuse` keeps its meaning for the two hysteresis bases.
+
+The record model enforces these rules. The writer is H11's and is not
+implemented.
 
 #### The record is named for degradation and records every transition
 
@@ -623,9 +748,9 @@ Q-H10-2 and Q-H10-3):
   the invariant H15 and H16 must preserve.
 - **A move into an inert state on evidence loss** needs no conventional
   hysteresis proof. The state record carries the actual reason and supersedes
-  its predecessor, so the history is complete. How the transition record
-  (`capability-degradation-event`) represents such a move is H11's, and the
-  conflict with its current required fields is returned for review.
+  its predecessor, so the history is complete. The transition record carries it
+  under `transition_basis: evidence-insufficient` (amended 2026-12-26, ruling on
+  Q-H11-1; see "Every transition names its basis").
 - **An evaluation that ran and found nothing is recorded.** `unknown`,
   `unmonitored` and `insufficient-policy` may cite no observation;
   `healthy`, `degraded` and `unavailable` always cite at least one. Nothing is
@@ -662,6 +787,17 @@ discipline rather than on filesystem authority. Discipline does not survive a bu
 | The Fabric reads Health | **Only** through a read-only adapter |
 | The Fabric writes Health | **Never** — a Fabric defect must not be able to manufacture the evidence that removes its own candidates |
 | Trust reads or writes Health | **Never**, in either direction |
+
+**A derived observation index** (amended 2026-12-26, TD-1) lives in the
+store's control directory, `sequences/observation-index/`, beside the
+allocation state. It narrows which observations replay lookup compares, and it
+decides nothing:
+
+- every candidate it names is read and compared in full;
+- it is rebuildable from the immutable records alone;
+- an inconsistency is repaired by rebuilding it, never by trusting it.
+
+The records remain the only authority on what is stored.
 
 Human-authored envelope inputs follow the approved-input precedent and are
 reviewed before they reach the store, so that authoring a threshold and running

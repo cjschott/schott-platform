@@ -235,6 +235,46 @@ Exit from a degraded state uses the `exit_condition` under the same four rules.
 Entry and exit are separate thresholds because a single one used for both is what
 produces flapping.
 
+#### The declared aggregation, and freshness where evidence is relied on
+
+*Added 2026-12-26 (ruling on Q-H10-4).* "Violation throughout" means the
+declared condition, **under its declared aggregation**, holds:
+
+- **`instant`**: every usable observation in the interval violates it, as
+  clause 2 says.
+- **`windowed_count`**: no single observation violates anything; the **count**
+  does. The windowed condition must be `satisfied` at **every instant** of the
+  interval. A window's count changes only where an observation enters or
+  leaves it, so the evaluator checks every such instant and a point inside each
+  stretch between them, always through the condition evaluator. The interval
+  starts where the count first held.
+- The evidence a windowed proof cites includes the observations the window
+  counted before `t0`, so every count can be recomputed.
+
+**An observation is fresh for the instants within the freshness policy after
+it.** Usability for continuity is judged at the instant the observation is
+relied on, not at `t1` alone. So:
+
+- An interval may be **longer than the freshness policy**, provided every
+  instant of it is supported by evidence fresh at that instant.
+- An instant with no fresh evidence breaks continuity exactly as a gap does:
+  a gap longer than the policy resets the interval, even when it is within
+  `max_gap_seconds`.
+- The newest observation must still be fresh at `t1`, so nothing stale
+  supports a current transition.
+- No universal `seconds <= freshness_policy_seconds` bound is imposed. Under
+  the earlier reading, which judged every observation's age at `t1`, a
+  duration longer than the policy could never be satisfied, and valid declared
+  envelopes could never reach `degraded` or recover from it.
+
+**A consequence for windowed counts, returned for review (Q-H10-6).** A window
+holding fewer than `min_samples` observations is `unknown`. A failure count
+with no failures in its window is therefore `unknown`, never a satisfied exit,
+and a `failure-count` finding is proven to have ended only by a sustained, low,
+non-zero failure rate. Silence retains the finding. That fails safe, because
+`degraded` is inert, but whether an exit should be provable from
+`success-count` evidence is a ruling this ADR does not make.
+
 #### Consumers of the hysteresis result
 
 *Added 2026-12-18 (ruling on Q-H5-1).* A hysteresis result answers one question:
